@@ -40,6 +40,13 @@ supabase functions deploy voice-process --no-verify-jwt --project-ref <projekt-r
 `index.ts` og `gemini.ts` som to filer → under funktionens Details: slå
 "Verify JWT with legacy secret" / "Enforce JWT verification" FRA.
 
+**Læse-funktionen `kugle-tasks`** (opgaveoverblik til Kuglens Hvile- og Opgaver-skærm) bruger
+samme nøgle og deployes på samme måde:
+
+```powershell
+supabase functions deploy kugle-tasks --no-verify-jwt --project-ref <projekt-ref>
+```
+
 ## 4. Test
 
 ```powershell

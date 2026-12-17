@@ -9,13 +9,16 @@
 // Svar:
 //   { generated_at, open_tasks, due_week, due_today,
 //     categories: [ { id, name, open_count,
-//       tasks: [ { id, title, deadline, due, subtasks_done, subtasks_total } ] } ] }
+//       tasks: [ { id, title, deadline, due, subtasks_done, subtasks_total,
+//                  desc, subtasks: [ { title, done } ] } ] } ] }
 //
 // - Kategorier = Nootys opgavetyper i samme rækkefølge som i index.html, plus "Indbakke"
 //   for opgaver uden type (kun hvis der er nogen). Højst 8 kategorier.
 // - Kun hovedopgaver tælles som opgaver. Delopgaver indgår som subtasks_done/total.
-// - Højst 3 opgaver pr. kategori, mest presserende først: overskredet, tidligste frist,
-//   uden frist efter prioritet, ellers ældste først.
+// - Højst 30 opgaver pr. kategori, mest presserende først: overskredet, tidligste frist,
+//   uden frist efter prioritet, ellers ældste først. Kuglen kan rulle gennem dem (2026-12-17).
+// - desc (Nootys beskrivelse) afkortes til 300 tegn, og højst 8 delopgaver sendes med titel
+//   (højst 80 tegn) og done, ældste først. Til detaljevisningen på Kuglen.
 // - due og due_week beregnes i Europe/Copenhagen. due_week = frist fra i dag t.o.m. søndag.
 // - id'er sendes som tekst, fordi Nootys 16-cifrede id'er ikke kan rummes i et 32-bit tal.
 //
@@ -33,7 +36,14 @@ const OPGAVE_TYPES = [
 ];
 const INBOX = { id: "indbakke", navn: "Indbakke" };
 const MAX_CATEGORIES = 8;
-const TASKS_PER_CATEGORY = 3;
+const TASKS_PER_CATEGORY = 30;
+const DESC_MAX = 300;
+const SUBTASKS_MAX = 8;
+const SUBTASK_TITLE_MAX = 80;
+const cut = (s: unknown, n: number) => {
+  const t = typeof s === "string" ? s.trim() : "";
+  return t.length > n ? t.slice(0, n - 1) + "…" : t;
+};
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -133,13 +143,14 @@ Deno.serve(async (req) => {
   const sunday = addDays(today, dow === 0 ? 0 : 7 - dow);
 
   // Delopgaver pr. hovedopgave (åbne og færdige)
-  const subs = new Map<string, { done: number; total: number }>();
+  const subs = new Map<string, { done: number; total: number; list: Task[] }>();
   for (const t of all) {
     if (t.parentId == null || t.parentId === "") continue;
     const k = String(t.parentId);
-    const s = subs.get(k) || { done: 0, total: 0 };
+    const s = subs.get(k) || { done: 0, total: 0, list: [] };
     s.total++;
     if (t.done) s.done++;
+    s.list.push(t);
     subs.set(k, s);
   }
 
@@ -150,7 +161,11 @@ Deno.serve(async (req) => {
       : deadline < today ? "overdue"
       : deadline === today ? "today"
       : deadline === tomorrow ? "tomorrow" : "later";
-    const s = subs.get(String(t.id)) || { done: 0, total: 0 };
+    const s = subs.get(String(t.id)) || { done: 0, total: 0, list: [] };
+    const subtasks = [...s.list]
+      .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")))
+      .slice(0, SUBTASKS_MAX)
+      .map((x) => ({ title: cut(x.title, SUBTASK_TITLE_MAX), done: !!x.done }));
     const known = OPGAVE_TYPES.some((x) => x.id === t.type);
     return {
       cat: t.type ? (known ? t.type : "andet") : INBOX.id,
@@ -159,6 +174,7 @@ Deno.serve(async (req) => {
       out: {
         id: String(t.id), title: String(t.title), deadline, due,
         subtasks_done: s.done, subtasks_total: s.total,
+        desc: cut(t.desc, DESC_MAX), subtasks,
       },
     };
   });

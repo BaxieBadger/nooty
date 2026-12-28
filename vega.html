@@ -69,6 +69,8 @@
   #recording { flex:1; min-height:64px; display:flex; align-items:center; justify-content:space-between; font-variant-numeric:tabular-nums; }
   .choices { display:grid; gap:10px; margin-top:16px; }
   .choices:first-child { margin-top:0; }
+  .choices .btn { text-align:left; padding:10px 14px; }
+  .choices .date { display:block; font-size:14px; }
   a.link { display:inline-flex; align-items:center; }
 
   #pomo { align-items:center; }
@@ -127,6 +129,7 @@
 // Vega: indbakke, godkendelse, stikord, idébank og Pomodoro (trin 1), tale og kommandoer (trin 2).
 // Lange tekster sorteres af funktionen vega-inbox, og "Behold" gemmes af databasefunktionen vega_accept.
 // Tale og korte kommandoer forstås af vega-command. Alt, der kan fortrydes, udføres af vega_do.
+// Databasefunktionen vega_remind afgør, hvornår der er en påmindelse, og tæller, hvor mange der er vist.
 const $ = id => document.getElementById(id);
 const URL_ = (localStorage.getItem('fb_sb_url') || '').replace(/\/$/, '');
 const KEY_ = localStorage.getItem('fb_sb_key') || '';
@@ -200,7 +203,7 @@ async function patch(path, body) {
 }
 
 // ── Tilstand ──
-let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], receipt = null, meeting = null;
+let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], receipt = null, meeting = null, reminder = null;
 let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
 
 // Make gemmer nogle opgaver som tekst, og teksten kan have fejl. Samme rettelser som
@@ -219,12 +222,13 @@ function readTask(row) {
 
 async function refresh() {
   try {
-    const [open, cueRows, projects, meta, replies] = await Promise.all([
+    const [open, cueRows, projects, meta, replies, due] = await Promise.all([
       rest('vega_captures?select=id,source,state,error,created_at,last_attempt&state=in.(ny,behandles,klar,fejlet)&source=neq.stikord&order=created_at'),
       rest('vega_captures?select=id,raw_text,created_at&source=eq.stikord&state=eq.ny&order=created_at'),
       rest('projects?select=id,data&order=id.desc&limit=2000'),
       rest('vega_task_meta?select=task_id,waiting_on,ready&or=(waiting_on.not.is.null,ready.not.is.null)'),
       rest('vega_captures?select=id,reply,created_at&reply=not.is.null&order=created_at.desc&limit=1'),
+      remind(),
     ]);
     const sorted = open.filter(c => c.state === 'klar').map(c => c.id);
     const found = sorted.length ? await rest(`vega_proposals?capture_id=in.(${sorted})&order=position`) : [];
@@ -234,6 +238,7 @@ async function refresh() {
     waiting = new Set(meta.filter(m => m.waiting_on).map(m => String(m.task_id)));
     ready = meta.filter(m => m.ready).map(m => ({ ...m.ready, task: tasks.find(t => t.id === m.task_id && !t.done) })).filter(r => r.task);
     receipt = replies[0] || null;
+    setReminder(due);
     loaded = true; offline = false;
     // Er alle kort i en tekst besvaret, er teksten afsluttet
     const answered = open.filter(c => found.some(p => p.capture_id === c.id) && !found.some(p => p.capture_id === c.id && p.state === 'venter'));
@@ -544,7 +549,7 @@ function receiptCard() {
     r.options?.length ? el('div', { class: 'choices' }, r.options.map(o => button(o.label + (o.deadline ? ` (frist ${dateText(o.deadline)})` : ''), () => act(o.action, o.p)))) : null,
     r.ask === 'udgiv' ? el('div', { class: 'buttons' }, button('Ja', () => publish('ja'), true), button('Ikke endnu', () => publish('nej')))
       : el('div', { class: 'buttons' }, button(r.options?.length ? 'Ingen af dem' : 'OK', seen, !r.question), r.action_id && button('Fortryd', undo)),
-    el('div', { class: 'links' }, r.ask === 'udgiv' && [link('Ved ikke', seen), link('Fortryd', undo)], other.map(k => link(`Det er en ${k}`, () => change(receipt.id, k)))));
+    el('div', { class: 'links' }, r.intent !== 'fortryd' && r.deadline && calendarLink({ id: taskId, title: r.title, deadline: r.deadline }), r.ask === 'udgiv' && [link('Ved ikke', seen), link('Fortryd', undo)], other.map(k => link(`Det er en ${k}`, () => change(receipt.id, k)))));
 }
 function readyCard({ task, email }) {
   const open = tasks.filter(t => String(t.parentId) === String(task.id) && !t.done);
@@ -555,6 +560,74 @@ function readyCard({ task, email }) {
     el('div', { class: 'buttons' },
       button('Færdig', () => act('afslut', { task_id: String(task.id), reply: { title: task.title, message: 'Godt gået. Den er lukket.', email: email || null } }), true),
       button('Ikke endnu', () => act('ikke_færdig', { task_id: String(task.id), reply: { title: task.title, message: 'Den er stadig åben.' } }))));
+}
+
+// ── Påmindelser om frister ──
+// Uden 04_paamindelser.sql findes funktionen ikke, og så er der bare ingen påmindelser
+const remind = () => rest('rpc/vega_remind', { method: 'POST', body: {} }).catch(e => { if (e.status === 404) return null; throw e; });
+function setReminder(due) {
+  const list = (due?.tasks || []).map(id => tasks.find(t => String(t.id) === id && !t.done)).filter(Boolean);
+  const same = reminder?.batch === due?.batch;
+  reminder = list.length ? { batch: due.batch, tasks: list, picked: same && list.some(t => t.id === reminder.picked) ? reminder.picked : null, later: same && reminder.later } : null;
+}
+function dueText(deadline) {
+  const near = { [dayFrom(-1)]: 'i går', [dayFrom(0)]: 'i dag', [dayFrom(1)]: 'i morgen' }[deadline];
+  return `Fristen ${deadline < dayFrom(0) ? 'var' : 'er'} ${near || dateText(deadline)}`;
+}
+function againText(at) {
+  if (!at) return 'Okay. Jeg minder dig ikke om den igen.';
+  const day = isoDay(new Date(at)), near = { [dayFrom(0)]: 'i dag', [dayFrom(1)]: 'i morgen' }[day];
+  return `Okay. Jeg minder dig igen ${near || dateText(day)} kl. ${clock(at)}.`;
+}
+function reminderCard() {
+  const task = reminder.tasks.length === 1 ? reminder.tasks[0] : reminder.tasks.find(t => t.id === reminder.picked);
+  const answer = async (p_answer, p_day) => {
+    const at = await rest('rpc/vega_remind_answer', { method: 'POST', body: { p_batch: reminder.batch, p_tasks: (task ? [task] : reminder.tasks).map(t => t.id), p_answer, ...(p_day ? { p_day } : {}) } });
+    reminder.picked = null; reminder.later = false;
+    await refresh();
+    flash = againText(at);
+  };
+  // Har opgaven åbne delopgaver, vises de først, for de lukkes også
+  const done = () => {
+    const open = tasks.some(t => String(t.parentId) === String(task.id) && !t.done);
+    return act(open ? 'færdig' : 'afslut', { task_id: String(task.id), reply: { title: task.title, message: 'Godt gået. Den er lukket.' } });
+  };
+  const chip = (text, ...how) => el('button', { type: 'button', class: 'chip', on: () => run(() => answer(...how)) }, text);
+  return el('article', { class: 'card' },
+    task ? [el('h2', {}, task.title), el('p', { class: 'date' }, dueText(task.deadline))]
+      : el('div', { class: 'choices' }, reminder.tasks.map(t => el('button', { type: 'button', class: 'btn', on: () => run(() => { reminder.picked = t.id; reminder.later = false; }) }, t.title, el('span', { class: 'date' }, dueText(t.deadline))))),
+    reminder.later ? [
+      el('p', { class: 'ask' }, 'Hvornår skal jeg minde dig igen?'),
+      el('div', { class: 'row' }, chip('Om en time', 'time'), chip('I morgen', 'dag', dayFrom(1)),
+        el('input', { type: 'date', class: 'chip field', style: 'width:auto', min: dayFrom(1), 'aria-label': 'Vælg dag', onchange: e => e.target.value && run(() => answer('dag', e.target.value)) })),
+      el('div', { class: 'links' }, link('Tilbage', () => { reminder.later = false; })),
+    ] : [
+      el('div', { class: 'buttons' }, task && button('Gjort', done, true),
+        button(task ? 'Senere' : 'Alle senere', () => { reminder.later = true; }), button(task ? 'Ikke nu' : 'Ingen nu', () => answer('ikke_nu'))),
+      el('div', { class: 'links' }, calendarLink(task), reminder.picked && link('Tilbage', () => { reminder.picked = null; })),
+    ]);
+}
+
+// En frist kan lægges i Brians egen kalender, så Vega ikke er det eneste sikkerhedsnet
+function calendarLink(task) {
+  if (!task?.deadline) return null;
+  return link('Læg i min kalender', () => {
+    const url = URL.createObjectURL(new Blob([calendarFile(task)], { type: 'text/calendar;charset=utf-8' }));
+    const a = el('a', { href: url, download: 'frist.ics' });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    flash = 'Åbn filen for at lægge fristen i kalenderen.';
+  });
+}
+function calendarFile({ id, title, deadline }) {
+  const next = new Date(deadline + 'T12:00:00'); next.setDate(next.getDate() + 1);
+  const day = iso => iso.replace(/-/g, '');
+  const name = ('Frist: ' + title).replace(/[\\;,]/g, '\\$&').replace(/\s+/g, ' ');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Nooty//Vega//DA', 'BEGIN:VEVENT', `UID:vega-${id}-${day(deadline)}@nooty.dk`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d+/g, '')}`, `DTSTART;VALUE=DATE:${day(deadline)}`, `DTEND;VALUE=DATE:${day(isoDay(next))}`,
+    'SUMMARY:' + name.match(/.{1,16}/gsu).join('\r\n '), // en linje må højst fylde 75 byte
+    'TRANSP:TRANSPARENT', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Frist i morgen', 'TRIGGER:-PT16H', 'END:VALARM', // kl. 8 dagen før
+    'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
 }
 
 // ── "Vis mine ideer om sommer" ──
@@ -600,6 +673,11 @@ function choose() {
   const shown = receipt && receipt.reply.intent !== 'færdig' && receipt.id !== load('vega_seen', '') && Date.now() - Date.parse(receipt.created_at) < RECEIPT_MS;
   if (shown) return { key: ['r', receipt.id], message: receipt.reply.message || receipt.reply.question, card: receiptCard };
   if (ready.length) return { key: ['d', ready[0].task.id, ready[0].at], message: 'Er den færdig?', card: () => readyCard(ready[0]) };
+
+  // En påmindelse må ikke skubbe noget væk, som Brian er ved at skrive
+  const writing = editing || (shownKey.startsWith('["q"') && [...$('middle').querySelectorAll('textarea')].some(t => t.value.trim()));
+  if (reminder && !writing) return { key: ['m', reminder.batch, reminder.tasks.map(t => [t.id, t.title, t.deadline]), reminder.picked, reminder.later],
+    message: reminder.tasks.length > 1 && !reminder.picked ? `${reminder.tasks.length} frister nærmer sig` : 'Husk', card: reminderCard };
 
   const p = proposals.find(x => x.id === editing && x.state === 'venter') || captures.map(c => proposals.find(x => x.capture_id === c.id && x.state === 'venter')).find(Boolean);
   if (p) {
@@ -800,6 +878,12 @@ if (!URL_ || !KEY_) {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { drawPomo(); flush(); refresh(); } });
     window.addEventListener('online', () => { flush(); refresh(); });
     setInterval(() => { if (outbox.length) flush(); }, 30000);
+    // Står Vega åben, dukker en ny påmindelse op af sig selv
+    setInterval(async () => {
+      if (document.hidden || busy || sending) return;
+      const due = await remind().catch(() => null);
+      if (due && due.batch !== reminder?.batch) refresh();
+    }, 5 * 60000);
   });
 }
 </script>

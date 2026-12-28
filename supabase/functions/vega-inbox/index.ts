@@ -14,7 +14,10 @@
 
 const MAX_CHARS = 200_000;
 const MAX_TASKS_IN_PROMPT = 400;
-const AI_TIMEOUT_MS = 135_000;       // Supabase stopper funktionen efter 150 sek. på gratisplanen
+// Gemini kan hænge uden at svare. Så opgives forsøget, og reservemodellen tager over.
+const SHORT_TIMEOUT_MS = 25_000;     // tekster under 2.000 tegn
+const LONG_TIMEOUT_MS = 65_000;
+const TOTAL_TIMEOUT_MS = 135_000;    // Supabase stopper funktionen efter 150 sek. på gratisplanen
 const STUCK_MS = 5 * 60_000;         // hænger en behandling længere, må den startes igen
 const KINDS = ["opgave", "historie", "idé"] as const; // også rækkefølgen på kortene
 type Kind = typeof KINDS[number];
@@ -223,36 +226,43 @@ async function askGemini(text: string, context: string, name: string): Promise<F
   if (!apiKey) throw new UserError("Vega mangler GEMINI_API_KEY i Supabase.");
   const model = Deno.env.get("GEMINI_MODEL") || "gemini-3.8-flash";
   const fallback = Deno.env.get("GEMINI_FALLBACK_MODEL") || "gemini-3.5-flash-lite";
-  const body = JSON.stringify({
+  const body = (m: string) => JSON.stringify({
     systemInstruction: { parts: [{ text: systemPrompt(name) }] },
     contents: [{ role: "user", parts: [{ text: `${context}\n\n<tekst>\n${text}\n</tekst>` }] }],
-    generationConfig: { responseMimeType: "application/json", responseSchema: SCHEMA },
+    generationConfig: {
+      responseMimeType: "application/json", responseSchema: SCHEMA,
+      // Sortering kræver ikke lange overvejelser, og "low" svarer hurtigere. Ældre modeller kender det ikke
+      ...(/^gemini-[3-9]/.test(m) ? { thinkingConfig: { thinkingLevel: "low" } } : {}),
+    },
   });
 
-  // Gemini svarer 503, 429 eller 500 i perioder. Prøv igen, og skift derefter til reservemodellen.
-  // Alle forsøg deler samme tidsgrænse.
-  const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
+  // Gemini svarer 429, 500, 503 eller 504 i perioder. Prøv igen, og skift derefter til reservemodellen.
   const attempts = [model, model, fallback];
+  const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+  const limit = text.length < 2000 ? SHORT_TIMEOUT_MS : LONG_TIMEOUT_MS;
   let data;
   for (let i = 0; i < attempts.length; i++) {
     const last = i === attempts.length - 1;
+    const started = Date.now();
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${attempts[i]}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body, signal,
+        body: body(attempts[i]), signal: AbortSignal.timeout(Math.max(1000, Math.min(limit, deadline - Date.now()))),
       });
       if (r.ok) { data = await r.json(); break; }
       const detail = await r.text();
       console.warn(`Gemini ${r.status} på ${attempts[i]} (forsøg ${i + 1})`);
       if (r.status === 403 || (r.status === 400 && detail.includes("API_KEY"))) throw new UserError("Gemini afviste nøglen. Tjek GEMINI_API_KEY i Supabase.");
       if (r.status === 404) throw new UserError("Gemini kender ikke modellen. Tjek GEMINI_MODEL i Supabase.");
-      if (![429, 500, 503].includes(r.status)) throw new UserError(`Gemini kunne ikke behandle teksten (${r.status}).`);
+      if (![429, 500, 503, 504].includes(r.status)) throw new UserError(`Gemini kunne ikke behandle teksten (${r.status}).`);
       if (last) throw new UserError(r.status === 429 ? "Gemini har travlt, eller kvoten er brugt. Prøv igen senere." : "Gemini har travlt lige nu. Prøv igen om lidt.");
     } catch (e) {
       if (e instanceof UserError) throw e;
-      if (signal.aborted) throw new UserError("Det tog for lang tid. Prøv igen, eller del teksten i to.");
-      if (last) throw new UserError("Der er ikke forbindelse til Gemini lige nu.");
+      const hung = e instanceof DOMException && e.name === "TimeoutError";
+      console.warn(`Gemini ${hung ? "svarede ikke" : "netværksfejl"} på ${attempts[i]} efter ${Date.now() - started} ms (forsøg ${i + 1})`);
+      if (last) throw new UserError(hung ? "Gemini svarede ikke i tide. Prøv igen om lidt." : "Der er ikke forbindelse til Gemini lige nu.");
+      if (hung) i = attempts.length - 2; // næste forsøg er reservemodellen
     }
     await new Promise((resolve) => setTimeout(resolve, 800 * (i + 1)));
   }

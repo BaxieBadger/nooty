@@ -1619,6 +1619,7 @@ hr.divider { border:none; border-top:1px solid var(--border); margin:16px 0; }
       <div id="sb-connected-info" style="display:none;background:var(--accent2-light);border:1px solid var(--accent2);border-radius:var(--radius);padding:10px 12px;font-size:11px;color:var(--accent2);">
         ✓ Forbundet til Supabase – data synkroniserer automatisk
       </div>
+      <div data-nooty-login></div>
 
       <hr class="divider">
       <div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Data &amp; sikkerhed</div>
@@ -1920,6 +1921,7 @@ hr.divider { border:none; border-top:1px solid var(--border); margin:16px 0; }
 
 <div class="toasts" id="toasts"></div>
 
+<script src="js/nooty-login.js"></script>
 <script src="js/voice.js"></script>
 <script>
 // ── OPGAVE-HIERARKI ──
@@ -2004,7 +2006,7 @@ function sbHeaders() {
 function fetchWithTimeout(url, opts = {}, timeoutMs = 10000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(url, { ...opts, signal: controller.signal }).finally(() => clearTimeout(timer));
+  return NootyLogin.fetch(url, { ...opts, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
 async function sbUpsert(table, payload) {
@@ -2350,6 +2352,7 @@ async function initStorage() {
 
   // Check if Supabase is configured
   if(SUPABASE_URL && SUPABASE_KEY) {
+    await NootyLogin.require();
     sbReady = true;
     // Try loading from Supabase (overrides localStorage if newer data exists)
     const loaded = await loadFromSupabase();
@@ -3380,7 +3383,7 @@ function removeProjectAndChildren(id) {
   save(); renderProjects(); renderDashboard(); updateBadge(); renderDiary();
   // Delete from Supabase
   if(sbReady) idsToDelete.forEach(did => {
-    fetch(`${SUPABASE_URL}/rest/v1/projects?id=eq.${did}`, { method:'DELETE', headers:sbHeaders() }).catch(e=>console.warn('Supabase delete error:',e));
+    NootyLogin.fetch(`${SUPABASE_URL}/rest/v1/projects?id=eq.${did}`, { method:'DELETE', headers:sbHeaders() }).catch(e=>console.warn('Supabase delete error:',e));
   });
 }
 
@@ -3756,7 +3759,7 @@ function deleteInboxItem(id) {
   save(); renderInbox(); renderDashboard(); updateBadge();
   // Also delete from Supabase
   if(sbReady) {
-    fetch(`${SUPABASE_URL}/rest/v1/projects?id=eq.${id}`, {
+    NootyLogin.fetch(`${SUPABASE_URL}/rest/v1/projects?id=eq.${id}`, {
       method: 'DELETE', headers: sbHeaders()
     }).catch(e=>console.warn('Supabase delete error:', e));
   }
@@ -4879,7 +4882,7 @@ function removeFollowerEntry(id) {
   if(!state.deletedIds) state.deletedIds = [];
   if(!state.deletedIds.includes(String(id))) state.deletedIds.push(String(id));
   delete sbSynced.some_followers[String(id)];
-  if(sbReady && !sbFollowersMissing) fetch(`${SUPABASE_URL}/rest/v1/some_followers?id=eq.${id}`, { method:'DELETE', headers:sbHeaders() }).catch(e=>console.warn(e));
+  if(sbReady && !sbFollowersMissing) NootyLogin.fetch(`${SUPABASE_URL}/rest/v1/some_followers?id=eq.${id}`, { method:'DELETE', headers:sbHeaders() }).catch(e=>console.warn(e));
 }
 
 function setVaekstOrg(org) {
@@ -5386,7 +5389,7 @@ function deleteSome(id){
   if(!confirm('Slet opslag?'))return;
   state.some=state.some.filter(x=>x.id!==id);
   save();renderSome();
-  if(sbReady) fetch(`${SUPABASE_URL}/rest/v1/some_posts?id=eq.${id}`, { method:'DELETE', headers:sbHeaders() }).catch(e=>console.warn(e));
+  if(sbReady) NootyLogin.fetch(`${SUPABASE_URL}/rest/v1/some_posts?id=eq.${id}`, { method:'DELETE', headers:sbHeaders() }).catch(e=>console.warn(e));
 }
 
 // ── NOTES ──
@@ -5750,6 +5753,7 @@ async function saveSupabaseConfig() {
   SUPABASE_KEY = key;
   localStorage.setItem('fb_sb_url', url);
   localStorage.setItem('fb_sb_key', key);
+  await NootyLogin.require();
   sbReady = true;
 
   document.getElementById('sb-connected-info').style.display = 'block';
@@ -5757,9 +5761,14 @@ async function saveSupabaseConfig() {
   document.getElementById('sync-btn').title = 'Supabase: forbundet ✓ (klik for at opdatere)';
   document.getElementById('sync-btn').classList.add('ok');
 
-  // Initial full sync
+  // Initial full sync. Hent først: en ny enhed er tom og ville ellers overskrive kilder og
+  // slettede id'er på serveren med tomme lister.
   showSyncIndicator('Synkroniserer...');
-  await syncToSupabase();
+  if(await loadFromSupabase()) {
+    localStorage.setItem('focusbase_v2', JSON.stringify(state));
+    await syncToSupabase();
+    renderAll();
+  }
   hideSyncIndicator();
   toast('☁ Supabase forbundet – data synkroniserer nu på tværs af enheder ✓');
   closeModal('modal-supabase');
@@ -5853,7 +5862,7 @@ async function runWipe() {
 
     // Slet alle rækker i 'projects' (opgaver + delopgaver) i Supabase.
     // Alle id'er er positive tal, så id=gt.0 matcher alt - kun denne tabel røres.
-    const delRes = await fetch(`${SUPABASE_URL}/rest/v1/projects?id=gt.0`, {
+    const delRes = await NootyLogin.fetch(`${SUPABASE_URL}/rest/v1/projects?id=gt.0`, {
       method:  'DELETE',
       headers: sbHeaders(),
     });

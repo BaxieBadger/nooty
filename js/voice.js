@@ -16,6 +16,8 @@
 //     position: { right: '92px', bottom: '24px' },   // valgfrit
 //   });
 (function () {
+  const TIMEOUT_SECONDS = 60; // så længe ventes der på svar fra voice-command
+  const SILENCE = 0.004;      // under denne lydstyrke (0-1) regnes optagelsen for tavs
   const MAX_SECONDS = 60;
   const WEEKDAYS = ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag'];
   const MONTHS = ['jan', 'feb', 'mar', 'apr', 'maj', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
@@ -24,6 +26,7 @@
   let opts = null;
   let btn, panel, timerEl;
   let recorder = null, chunks = [], stream = null, startedAt = 0, tick = null, autoStop = null;
+  let playbackUrl = null, micLabel = '';
   let busy = false;
 
   const MIC_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>';
@@ -99,7 +102,25 @@
 
   function setVisible(v) { if (btn) btn.style.display = v ? 'flex' : 'none'; if (!v) hidePanel(); }
   function hidePanel() { panel.classList.remove('show'); panel.innerHTML = ''; }
-  function showPanel(html) { panel.innerHTML = html; panel.classList.add('show'); }
+  function showPanel(html) { panel.innerHTML = html; addPlayback(); panel.classList.add('show'); }
+
+  // Afspilning af den seneste optagelse, så man kan høre, om mikrofonen fangede det sagte
+  function addPlayback() {
+    const actions = panel.querySelector('.nv-actions');
+    if (!playbackUrl || !actions) return;
+    const el = document.createElement('div');
+    el.style.cssText = 'font-size:12px;opacity:.85;';
+    el.textContent = 'Din optagelse' + (micLabel ? ` (${micLabel})` : '');
+    const audio = document.createElement('audio');
+    audio.controls = true; audio.src = playbackUrl;
+    audio.style.cssText = 'display:block;width:100%;height:36px;margin-top:4px;';
+    el.append(audio);
+    actions.before(el);
+  }
+  function setPlayback(blob) {
+    if (playbackUrl) URL.revokeObjectURL(playbackUrl);
+    playbackUrl = blob ? URL.createObjectURL(blob) : null;
+  }
 
   function showMessage(title, text) {
     showPanel(`<div class="nv-kind">${esc(title)}</div><div class="nv-summary">${esc(text)}</div>
@@ -112,6 +133,7 @@
     if (busy) return;
     if (recorder) { stopRecording(); return; }
     hidePanel();
+    setPlayback(null);
     const cfg = opts.getConfig();
     if (!cfg.url || !cfg.key) { showMessage('Ikke forbundet', 'Forbind til Supabase først – stemmestyringen bruger samme forbindelse.'); return; }
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { showMessage('Ikke understøttet', 'Denne browser kan ikke optage lyd.'); return; }
@@ -121,6 +143,7 @@
       showMessage('Ingen mikrofon', 'Giv siden adgang til mikrofonen (ikonet i adresselinjen) og prøv igen.');
       return;
     }
+    micLabel = stream.getAudioTracks()[0]?.label || '';
     chunks = [];
     try {
       recorder = new MediaRecorder(stream);
@@ -177,7 +200,7 @@
   }
 
   // ── Lyd → WAV (16 kHz mono) ──
-  async function toWavBase64(blob) {
+  async function toWav(blob) {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     const ctx = new Ctx();
     const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
@@ -201,7 +224,19 @@
     const bytes = new Uint8Array(buf);
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
+    return { base64: btoa(bin), level: loudest(pcm, rate) };
+  }
+
+  // Lydstyrken (0-1) i det kraftigste stykke på 50 ms. Et gennemsnit ville straffe pauser.
+  function loudest(pcm, rate) {
+    const size = rate / 20;
+    let max = 0;
+    for (let i = 0; i + size <= pcm.length; i += size) {
+      let sum = 0;
+      for (let j = i; j < i + size; j++) sum += pcm[j] * pcm[j];
+      max = Math.max(max, Math.sqrt(sum / size));
+    }
+    return max;
   }
 
   function compactTasks() {
@@ -217,13 +252,24 @@
     busy = true;
     btn.classList.add('busy');
     let stage = 'lyd';
+    const timeout = new AbortController();
+    let timer;
+    setPlayback(blob);
     try {
-      const audio = await toWavBase64(blob);
+      const { base64: audio, level } = await toWav(blob);
+      // Gemini digter ud fra opgavelisten, når den ikke kan høre noget, så send ikke stilhed
+      if (level < SILENCE) {
+        showMessage('Ingen lyd', 'Mikrofonen fangede næsten ingen lyd, så optagelsen er ikke sendt. Tjek, at den rigtige mikrofon er valgt.');
+        return;
+      }
+      timer = setTimeout(() => timeout.abort(), TIMEOUT_SECONDS * 1000);
       stage = 'net';
       const now = new Date();
       const cfg = opts.getConfig();
-      const res = await fetch(`${cfg.url.replace(/\/$/, '')}/functions/v1/voice-command`, {
+      const send = window.NootyLogin ? NootyLogin.fetch : fetch; // brugerens login, hvis siden har det
+      const res = await send(`${cfg.url.replace(/\/$/, '')}/functions/v1/voice-command`, {
         method: 'POST',
+        signal: timeout.signal,
         headers: { 'Content-Type': 'application/json', apikey: cfg.key, Authorization: 'Bearer ' + cfg.key },
         body: JSON.stringify({
           audio, mimeType: 'audio/wav',
@@ -232,7 +278,7 @@
           types: (opts.types || []).map(t => ({ id: t.id, navn: t.navn, underkategorier: t.underkategorier || [] })),
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(e => { if (timeout.signal.aborted) throw e; return {}; });
       if (!res.ok) {
         let hint = data.error || data.message || data.msg || `Fejl ${res.status}`;
         if (res.status === 404) hint = 'Edge Function "voice-command" findes ikke – tjek navnet i Supabase.';
@@ -244,12 +290,17 @@
       showConfirm(data);
     } catch (e) {
       console.warn('NootyVoice:', stage, e);
+      if (timeout.signal.aborted) {
+        showMessage('Intet svar', `Stemmestyringen svarede ikke inden for ${TIMEOUT_SECONDS} sekunder. Intet er ændret. Prøv igen.`);
+        return;
+      }
       const why = `${e && e.name ? e.name + ': ' : ''}${e && e.message ? e.message : e}`;
       showMessage('Noget gik galt',
         stage === 'lyd'
           ? `Browseren kunne ikke læse optagelsen (${blob.type || 'ukendt format'}, ${Math.round(blob.size / 1024)} KB). ${why}`
           : `Kunne ikke nå Supabase-funktionen "voice-command". Er den deployet, og hedder den præcis sådan? (${why})`);
     } finally {
+      clearTimeout(timer);
       busy = false;
       btn.classList.remove('busy');
     }

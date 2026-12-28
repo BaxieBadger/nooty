@@ -28,6 +28,8 @@
     client = window.supabase.createClient(opts.url, opts.key, {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     });
+    // Brug login, så ændringer også kommer, når tabellerne er lukket for den offentlige nøgle
+    if (window.NootyLogin && NootyLogin.token()) client.realtime.setAuth(NootyLogin.token());
     channel = client.channel('nooty-' + Math.random().toString(36).slice(2, 8));
     (opts.tables || []).forEach(table => {
       channel.on('postgres_changes', { event: '*', schema: 'public', table }, payload => {
@@ -68,6 +70,8 @@
     if (idx >= 0) list[idx] = obj; else list.push(obj);
     return list;
   }
+
+  if (window.NootyLogin) NootyLogin.onToken(token => { if (client) client.realtime.setAuth(token); });
 
   window.NootyRealtime = { start, stop, applyRow };
 })();

@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#203731">
+<title>Vega</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Caprasimo&family=Figtree:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:#203731; --card:#2b4841; --line:rgba(255,255,255,.18); --text:#fff; --soft:rgba(255,255,255,.76);
+    --gold:#FFB612; --on-gold:#203731;
+    --heading:'Caprasimo',system-ui,sans-serif; --body:'Figtree',system-ui,sans-serif;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--text); font:400 17px/1.45 var(--body); overflow:hidden; overscroll-behavior:none; }
+  button, input, textarea, select { font:inherit; color:inherit; }
+  button { cursor:pointer; }
+  :focus-visible { outline:3px solid var(--gold); outline-offset:2px; }
+
+  /* To visninger side om side: Vega og Pomodoro */
+  #stage { position:fixed; inset:0; height:100vh; height:100dvh; overflow:hidden; } /* ellers zoomer telefonen ud */
+  #track { display:flex; width:200%; height:100%; transition:transform .28s ease; touch-action:pan-y; }
+  #track.pomo { transform:translateX(-50%); }
+  @media (prefers-reduced-motion:reduce) { #track { transition:none; } }
+  .view { width:50%; height:100%; display:flex; justify-content:center; overflow:hidden; }
+  .inner { width:100%; max-width:620px; height:100%; display:flex; flex-direction:column;
+    padding:calc(14px + env(safe-area-inset-top)) calc(18px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(18px + env(safe-area-inset-left)); }
+
+  .top { display:flex; align-items:center; justify-content:space-between; }
+  .name { font:400 24px var(--heading); color:var(--gold); margin:0; }
+  .chip { min-height:44px; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:none; font-variant-numeric:tabular-nums; }
+  #message { margin:16px 0 14px; font:400 25px/1.25 var(--heading); overflow-wrap:anywhere; }
+  #note { margin:-6px 0 14px; color:var(--soft); font-size:15px; }
+  #middle { flex:1; min-height:0; overflow-y:auto; padding:3px; margin:0 -3px; }
+
+  .card { background:var(--card); border-radius:18px; padding:18px; overflow-wrap:anywhere; }
+  .card h2 { margin:4px 0 8px; font:700 21px/1.3 var(--body); }
+  .card p { margin:8px 0; }
+  .card ul { margin:8px 0; padding-left:20px; }
+  .meta { display:flex; justify-content:space-between; gap:12px; font-size:14px; color:var(--soft); }
+  .label { color:var(--soft); font-size:14px; }
+  .date { color:var(--gold); font-weight:600; }
+  .ask { border-left:3px solid var(--gold); padding-left:12px; }
+  blockquote { margin:8px 0; padding-left:12px; border-left:3px solid var(--line); white-space:pre-wrap; }
+  details { margin:10px 0 0; font-size:15px; color:var(--soft); }
+  summary { cursor:pointer; min-height:32px; padding:4px 0; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .buttons { display:flex; gap:10px; margin-top:16px; }
+  .btn { flex:1; min-height:50px; padding:8px 10px; border:1px solid var(--line); border-radius:14px; background:none; font-weight:600; }
+  .btn.main { background:var(--gold); border-color:var(--gold); color:var(--on-gold); }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .links { display:flex; flex-wrap:wrap; justify-content:center; gap:0 18px; margin-top:10px; }
+  .link { min-height:44px; padding:0 4px; border:0; background:none; color:var(--soft); font-size:15px; text-decoration:underline; text-underline-offset:3px; }
+  label { display:block; margin:12px 0 4px; font-size:14px; color:var(--soft); }
+  .field { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:rgba(0,0,0,.18); color-scheme:dark; }
+  .field option { color:#201e1d; background:#fff; }
+  textarea.field { resize:none; }
+
+  #compose { display:flex; gap:10px; align-items:flex-end; padding-top:12px; }
+  #text { flex:1; min-height:56px; max-height:34dvh; border-radius:16px; }
+  #text::placeholder { color:var(--soft); }
+  #send { flex:none; width:56px; min-height:56px; border-radius:50%; font-size:24px; line-height:1; padding:0; }
+
+  #pomo { align-items:center; }
+  #pomo .top { width:100%; }
+  #ring { position:relative; width:min(74vw, 46dvh, 340px); margin:auto; }
+  #ring svg { display:block; width:100%; transform:rotate(-90deg); }
+  #ring circle { fill:none; stroke-width:7; }
+  #ring .bar { stroke:var(--gold); stroke-linecap:round; }
+  #ring .back { stroke:var(--card); }
+  #clock { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  #time { font:400 clamp(44px, 15vw, 72px)/1 var(--heading); font-variant-numeric:tabular-nums; }
+  #phase { margin-top:8px; color:var(--soft); }
+  #task { min-height:26px; max-width:100%; text-align:center; font-weight:600; overflow-wrap:anywhere; }
+  #pomo .buttons { width:100%; }
+  #pomo details { width:100%; max-height:40dvh; overflow-y:auto; }
+  #settings { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  [data-nooty-login] .btn { flex:none; min-height:44px; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="track">
+  <main class="view" id="vega-view"><div class="inner">
+    <div class="top"><h1 class="name">Vega</h1><button class="chip" id="to-pomo" type="button">Pomodoro</button></div>
+    <div id="message" role="status">Et øjeblik…</div>
+    <div id="note" hidden></div>
+    <div id="middle"></div>
+    <form id="compose">
+      <textarea id="text" class="field" rows="1" aria-label="Skriv til Vega" placeholder="Skriv en tanke, eller indsæt et møde"></textarea>
+      <button id="send" class="btn main" type="submit" aria-label="Gem">↑</button>
+    </form>
+  </div></main>
+
+  <section class="view" id="pomo-view" aria-label="Pomodoro" inert><div class="inner" id="pomo">
+    <div class="top"><button class="chip" id="to-vega" type="button">‹ Vega</button><span class="label" id="round"></span></div>
+    <div id="ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="back" cx="60" cy="60" r="55"/><circle class="bar" id="bar" cx="60" cy="60" r="55" pathLength="1" stroke-dasharray="1"/></svg>
+      <div id="clock"><div id="time" role="timer"></div><div id="phase"></div></div>
+    </div>
+    <div id="task"></div>
+    <div class="buttons"><button class="btn main" id="pomo-go" type="button">Start</button><button class="btn" id="pomo-skip" type="button">Spring over</button></div>
+    <details><summary>Indstillinger</summary>
+      <div id="settings">
+        <div><label for="set-fokus">Fokus, min.</label><input class="field" id="set-fokus" type="number" min="1" max="180"></div>
+        <div><label for="set-pause">Pause, min.</label><input class="field" id="set-pause" type="number" min="1" max="180"></div>
+        <div><label for="set-lang">Lang pause</label><input class="field" id="set-lang" type="number" min="1" max="180"></div>
+      </div>
+      <div data-nooty-login></div>
+    </details>
+  </div></section>
+</div></div>
+
+<script src="js/nooty-login.js"></script>
+<script>
+// Vega, trin 1: indbakke, godkendelse, stikord, idébank og Pomodoro.
+// Teksten sorteres af funktionen vega-inbox. "Behold" gemmes af databasefunktionen vega_accept.
+const $ = id => document.getElementById(id);
+const URL_ = (localStorage.getItem('fb_sb_url') || '').replace(/\/$/, '');
+const KEY_ = localStorage.getItem('fb_sb_key') || '';
+const KIND_NAMES = { 'opgave': ['opgave', 'opgaver'], 'historie': ['historie', 'historier'], 'idé': ['idé', 'ideer'] };
+const STUCK_MS = 5 * 60000;       // så længe må en tekst være under behandling
+const CUE_WAIT_MS = 3 * 3600000;  // stikord uden et møde tages op efter tre timer
+
+// Samme typer som OPGAVE_TYPES i index.html
+const TASK_TYPES = [
+  { id: 'vaeresteds', navn: 'Værestedsavisen', color: '#F0E175', underkat: 'Artikel' },
+  { id: 'projekt', navn: 'Projekt', color: '#a9c692', underkat: 'Craft' },
+  { id: 'aktivitet', navn: 'Aktivitet', color: '#C5B7DC', underkat: 'Sport for Livet' },
+  { id: 'kommunikation', navn: 'Kommunikation', color: '#f69d6c', underkat: 'Website' },
+  { id: 'andet', navn: 'Andet', color: '#dbd4c4', underkat: 'Andet' },
+];
+
+// ── Hjælpere ──
+function el(tag, props = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'on') e.addEventListener('click', v);
+    else if (k === 'class') e.className = v;
+    else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== ''));
+  return e;
+}
+const button = (text, on, main) => el('button', { type: 'button', class: 'btn' + (main ? ' main' : ''), on: () => run(on) }, text);
+const link = (text, on) => el('button', { type: 'button', class: 'link', on: () => run(on) }, text);
+const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } };
+const store = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+const uuid = () => crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+
+const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayFrom = n => { const d = new Date(); d.setDate(d.getDate() + n); return isoDay(d); };
+function dateText(iso) {
+  const d = new Date(iso + 'T12:00:00');
+  if (isNaN(d)) return iso;
+  const o = { weekday: 'long', day: 'numeric', month: 'long' };
+  if (d.getFullYear() !== new Date().getFullYear()) o.year = 'numeric';
+  return d.toLocaleDateString('da-DK', o);
+}
+const clock = ts => new Date(ts).toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
+
+// ── Supabase ──
+async function api(path, { method = 'GET', body, timeout = 15000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const r = await NootyLogin.fetch(URL_ + path, {
+      method, signal: controller.signal,
+      // Funktionen tillader ikke Prefer, og så ville browseren stoppe kaldet
+      headers: { apikey: KEY_, 'Content-Type': 'application/json', ...(path.startsWith('/rest') ? { Prefer: 'return=representation' } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await r.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { /* ikke JSON */ }
+    if (!r.ok) throw Object.assign(new Error('api'), { status: r.status, table: path.split(/[?]/)[0].split('/').pop(), shown: path.startsWith('/functions') ? data?.error : data?.code === 'P0001' ? data.message : '' });
+    return data;
+  } finally { clearTimeout(timer); }
+}
+const rest = (path, opts) => api('/rest/v1/' + path, opts);
+// En ændring, der ikke rammer nogen række, er ikke gemt
+async function patch(path, body) {
+  const rows = await rest(path, { method: 'PATCH', body });
+  if (!rows?.length) throw new Error('intet ændret');
+  return rows;
+}
+
+// ── Tilstand ──
+let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), meeting = null;
+let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
+
+// Make gemmer nogle opgaver som tekst, og teksten kan have fejl. Samme rettelser som
+// parseSupabaseData() i index.html. En opgave, der ikke kan læses, springes over.
+function readTask(row) {
+  let t = row.data;
+  for (let i = 0; i < 4 && typeof t === 'string'; i++) {
+    const s = t.replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+    try { t = JSON.parse(s); } catch (e) {
+      try { t = JSON.parse(s.replace(/"([^"]+)"\s*;\s*"/g, '"$1": "')); } catch (e2) { return null; }
+    }
+  }
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+  return { ...t, id: row.id, title: String(t.title || t.subject || ''), deadline: String(t.deadline || '').slice(0, 10) };
+}
+
+async function refresh() {
+  try {
+    const [open, cueRows, projects, meta] = await Promise.all([
+      rest('vega_captures?select=id,source,state,error,created_at,last_attempt&state=in.(ny,behandles,klar,fejlet)&source=neq.stikord&order=created_at'),
+      rest('vega_captures?select=id,raw_text,created_at&source=eq.stikord&state=eq.ny&order=created_at'),
+      rest('projects?select=id,data&order=id.desc&limit=2000'),
+      rest('vega_task_meta?select=task_id&waiting_on=not.is.null'),
+    ]);
+    const ready = open.filter(c => c.state === 'klar').map(c => c.id);
+    const found = ready.length ? await rest(`vega_proposals?capture_id=in.(${ready})&order=position`) : [];
+    const latest = cueRows.length ? await rest('vega_captures?select=raw_text,created_at&source=in.(møde,mail)&state=in.(klar,afsluttet)&order=created_at.desc&limit=1') : [];
+    captures = open; proposals = found; cues = cueRows; meeting = latest[0] || null;
+    tasks = projects.map(readTask).filter(Boolean);
+    waiting = new Set(meta.map(m => String(m.task_id)));
+    loaded = true; offline = false;
+    // Er alle kort i en tekst besvaret, er teksten afsluttet
+    const answered = open.filter(c => found.some(p => p.capture_id === c.id) && !found.some(p => p.capture_id === c.id && p.state === 'venter'));
+    captures = open.filter(c => !answered.includes(c));
+    for (const c of answered) await closeCapture(c.id).catch(() => {});
+  } catch (e) {
+    offline = true;
+    why = e.status ? `Supabase svarede ${e.status} på ${e.table}.` : e.name === 'AbortError' ? 'Supabase svarede ikke i tide.' : e.message;
+    console.warn('Vega kunne ikke hente data:', e);
+  }
+  render();
+}
+
+// Kører et tryk ad gangen, så et dobbelttryk ikke gør noget to gange
+async function run(fn) {
+  if (busy) return;
+  busy = true; flash = '';
+  const lock = on => document.querySelectorAll('#middle button').forEach(b => { b.disabled = on; });
+  lock(true);
+  try { await fn(); shownKey = ''; } catch (e) {
+    lock(false); // kortet bliver stående, så det skrevne ikke går tabt
+    flash = e.shown || (e.status ? 'Det blev ikke gemt. Prøv igen.' : 'Ingen forbindelse. Det er ikke gemt endnu, så prøv igen.');
+  }
+  busy = false;
+  render();
+}
+
+// ── Ind: teksten ligger på enheden, til databasen har bekræftet den ──
+let outbox = load('vega_outbox', []);
+let sending = false;
+function queue(text, cueId) {
+  outbox.push({ request_id: (cueId ? `cue:${cueId}:` : '') + uuid(), text, cueId });
+  store('vega_outbox', outbox);
+  return flush();
+}
+async function flush() {
+  if (sending || !outbox.length) return;
+  sending = true; render();
+  while (outbox.length) {
+    const item = outbox[0];
+    try {
+      const r = await api('/functions/v1/vega-inbox', { method: 'POST', body: { request_id: item.request_id, text: item.text }, timeout: 30000 });
+      flash = r.source === 'stikord' ? `Gemt: ${item.text}` : '';
+      lastCue = r.source === 'stikord' ? r.capture_id : null;
+      if (item.cueId) await patch(`vega_captures?id=eq.${item.cueId}`, { state: 'afsluttet' }).catch(() => {});
+    } catch (e) {
+      if (e.status !== 400 && e.status !== 413) { sendError = e.shown || (e.status ? `Vega-funktionen svarer ikke, som den skal (${e.status}). Teksten ligger på denne enhed.` : ''); break; }
+      // Teksten kan ikke bruges, som den er, så giv den tilbage til feltet
+      $('text').value = [item.text, $('text').value].filter(Boolean).join('\n\n'); fit();
+      flash = e.shown || 'Teksten kunne ikke gemmes.';
+    }
+    outbox.shift(); store('vega_outbox', outbox); sendError = '';
+  }
+  sending = false;
+  await refresh();
+}
+let lastCue = null, sendError = '';
+
+const retry = (id, as) => api('/functions/v1/vega-inbox', { method: 'POST', body: { retry: id, as }, timeout: 30000 }).then(() => { lastCue = null; return refresh(); });
+const closeCapture = id => patch(`vega_captures?id=eq.${id}`, { state: 'afsluttet' });
+
+// ── Godkendelse ──
+function nootyTasks(c) {
+  const type = TASK_TYPES.find(t => t.id === c.type) || TASK_TYPES.at(-1);
+  const first = Date.now() * 1000 + Math.floor(Math.random() * 900); // samme id-form som newId() i index.html
+  const make = (title, i) => ({
+    id: first + i, title, desc: '', prio: 'mid', procestrin: '', type: type.id, underkat: type.underkat,
+    parentId: i ? first : null, deadline: i ? '' : c.deadline || '', deadlineFinal: '', color: type.color,
+    links: [], onedrive: '', done: false, createdAt: new Date().toISOString(), source: 'vega',
+  });
+  return [c.title, ...(c.subtasks || [])].map(make);
+}
+async function keep(p, content = p.content) {
+  await rest('rpc/vega_accept', { method: 'POST', body: {
+    p_proposal: p.id, p_content: content,
+    p_tasks: p.kind === 'opgave' && !content.update_task_id ? nootyTasks(content) : null,
+  } });
+  p.state = 'beholdt';
+  if (p.cue_id) await patch(`vega_captures?id=eq.${p.cue_id}`, { state: 'afsluttet' }).catch(() => {});
+}
+async function drop(p) { await patch(`vega_proposals?id=eq.${p.id}&state=eq.venter`, { state: 'droppet', decided_at: new Date().toISOString() }); p.state = 'droppet'; }
+async function decide(p, action, done) {
+  await action();
+  editing = null; flash = done;
+  await refresh();
+}
+async function keepRest(captureId) {
+  let n = 0;
+  try {
+    for (const p of proposals.filter(x => x.capture_id === captureId && x.state === 'venter')) {
+      if (noChange(p.content)) await drop(p); else { await keep(p); n++; }
+    }
+  } finally { await refresh(); }
+  flash = `${n} ${n === 1 ? 'punkt' : 'punkter'} er gemt.`;
+}
+async function saveContent(p, content, kind = p.kind) {
+  const [row] = await patch(`vega_proposals?id=eq.${p.id}&state=eq.venter`, { content, kind });
+  Object.assign(p, row);
+}
+// Gættede Vega forkert, flyttes det, der er skrevet, over i den rigtige slags
+function convert(p, kind) {
+  const c = p.content, about = c.description || c.what || '', quote = p.source_quote || c.original_words || c.title;
+  const content = kind === 'opgave' ? { title: c.title, deadline: null, subtasks: [] }
+    : kind === 'idé' ? { title: c.title, original_words: c.original_words || quote, description: about, missing: [] }
+    : { title: c.title, what: about || quote, may_publish: 'ukendt', missing: [], contact: c.waiting_on || null };
+  if (c.new_title) content.title = c.new_title;
+  return saveContent(p, content, kind);
+}
+const noChange = c => !!c.update_task_id && (!c.deadline || c.deadline === c.old_deadline);
+
+// ── Kort ──
+function facts(c, kind) {
+  const line = (label, v) => v ? el('p', {}, el('span', { class: 'label' }, label + ' '), v) : null;
+  const listOf = (label, v) => v?.length ? [el('span', { class: 'label' }, label), el('ul', {}, v.map(s => el('li', {}, s)))] : [];
+  if (kind === 'opgave') return [
+    c.update_task_id && el('p', { class: 'label' }, noChange(c) ? 'Den findes allerede i Nooty, og der er intet nyt at rette.' : 'Den findes allerede i Nooty og får ny frist.'),
+    c.deadline ? el('p', { class: 'date' }, 'Frist ' + dateText(c.deadline)) : c.deadline_text ? line('Nævnt frist:', c.deadline_text) : null,
+    line('Venter på', c.waiting_on), ...listOf('Delopgaver', c.subtasks)];
+  if (kind === 'historie') return [
+    c.what && el('p', {}, c.what), c.event_date && el('p', { class: 'date' }, dateText(c.event_date)),
+    line('Program:', c.program), line('Kontakt:', c.contact),
+    line('Må den komme ud?', { ja: 'Ja', nej: 'Ikke endnu' }[c.may_publish] || 'Det ved jeg ikke'), ...listOf('Mangler', c.missing)];
+  return [c.original_words && el('blockquote', {}, c.original_words), c.description && c.description !== c.original_words && el('p', {}, c.description),
+    line('Hvorfor:', c.why), line('Hvem:', c.who), ...listOf('Mangler', c.missing)];
+}
+
+function proposalCard(p) {
+  const all = proposals.filter(x => x.capture_id === p.capture_id), left = all.filter(x => x.state === 'venter');
+  const c = p.content;
+  const setDate = deadline => run(async () => { await saveContent(p, { ...c, deadline, question: null, deadline_text: deadline ? c.deadline_text : null }); });
+  const askDate = p.kind === 'opgave' && !c.deadline && !c.update_task_id && (c.question || c.deadline_text);
+  const friday = dayFrom(((5 - new Date().getDay() + 7) % 7) || 7);
+  return el('article', { class: 'card' },
+    el('div', { class: 'meta' }, el('span', {}, KIND_NAMES[p.kind][0].replace(/^./, s => s.toUpperCase())), all.length > 1 && el('span', {}, `${all.indexOf(p) + 1} af ${all.length}`)),
+    el('h2', {}, c.title), facts(c, p.kind),
+    c.question && el('p', { class: 'ask' }, c.question),
+    askDate && el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'chip', on: () => setDate(dayFrom(1)) }, 'I morgen'),
+      friday !== dayFrom(1) && el('button', { type: 'button', class: 'chip', on: () => setDate(friday) }, 'Fredag'),
+      el('button', { type: 'button', class: 'chip', on: () => setDate(null) }, 'Ingen frist'),
+      el('input', { type: 'date', class: 'chip field', style: 'width:auto', 'aria-label': 'Vælg dato', onchange: e => e.target.value && setDate(e.target.value) })),
+    p.source_quote && p.source_quote !== c.original_words && el('details', {}, el('summary', {}, 'Hvor kommer det fra?'), el('blockquote', {}, p.source_quote)),
+    el('div', { class: 'buttons' },
+      noChange(c) ? button('Opret ny', () => saveContent(p, { ...c, title: c.new_title || c.title, update_task_id: undefined }))
+        : button(c.update_task_id ? 'Opdatér' : 'Behold', () => decide(p, () => keep(p), 'Gemt.'), true),
+      button('Ret', () => { editing = p.id; }), button('Drop', () => decide(p, () => drop(p), ''))),
+    el('div', { class: 'links' },
+      Object.keys(KIND_NAMES).filter(k => k !== p.kind).map(k => link(`Det er en ${k}`, () => convert(p, k))),
+      left.length > 1 && link('Behold resten', () => keepRest(p.capture_id))));
+}
+
+function editCard(p) {
+  const c = p.content, inputs = {};
+  const field = (name, label, type = 'text', value = c[name] || '') => {
+    inputs[name] = type === 'area' ? el('textarea', { class: 'field', rows: 3, value }) : el('input', { class: 'field', type, value });
+    inputs[name].id = 'f-' + name;
+    return [el('label', { for: 'f-' + name }, label), inputs[name]];
+  };
+  const choice = (name, label, options, value) => {
+    inputs[name] = el('select', { class: 'field', id: 'f-' + name }, options.map(([v, t]) => el('option', { value: v, selected: v === value }, t)));
+    return [el('label', { for: 'f-' + name }, label), inputs[name]];
+  };
+  const old = !!c.update_task_id;
+  const fields = [field('title', 'Titel')];
+  if (p.kind === 'opgave') fields.push(field('deadline', 'Frist', 'date'), ...(old ? [] : [field('waiting_on', 'Venter på'),
+    field('subtasks', 'Delopgaver, én pr. linje', 'area', (c.subtasks || []).join('\n')), choice('type', 'Type i Nooty', TASK_TYPES.map(t => [t.id, t.navn]), c.type || 'andet')]));
+  if (p.kind === 'historie') fields.push(field('what', 'Hvad sker der?', 'area'), field('event_date', 'Dato', 'date'), field('program', 'Program'), field('contact', 'Kontakt'),
+    choice('may_publish', 'Må den komme ud?', [['ukendt', 'Ved ikke'], ['ja', 'Ja'], ['nej', 'Ikke endnu']], c.may_publish));
+  if (p.kind === 'idé') fields.push(field('description', 'Beskrivelse', 'area'), field('why', 'Hvorfor'), field('who', 'Hvem'));
+  const save = async () => {
+    const next = { ...c, question: null };
+    for (const [name, input] of Object.entries(inputs)) next[name] = input.value.trim() || null;
+    if ('subtasks' in inputs) next.subtasks = inputs.subtasks.value.split('\n').map(s => s.trim()).filter(Boolean);
+    if (!next.title) throw { shown: 'Den mangler en titel.' };
+    await saveContent(p, next); // rettelsen er gemt, også hvis næste trin fejler
+    await decide(p, () => keep(p), 'Gemt.');
+  };
+  return el('article', { class: 'card' }, fields, p.kind === 'idé' && [el('p', { class: 'label' }, 'Dine egne ord ændres ikke:'), el('blockquote', {}, c.original_words || '')],
+    el('div', { class: 'buttons' }, button('Behold', save, true), button('Fortryd', () => { editing = null; })));
+}
+
+// Har mødeteksten klokkeslæt, vises det, der blev sagt omkring stikordet
+function saidAround(cue) {
+  if (!meeting?.raw_text || new Date(meeting.created_at).toDateString() !== new Date(cue.created_at).toDateString()) return '';
+  const at = new Date(cue.created_at), minute = at.getHours() * 60 + at.getMinutes();
+  const lines = meeting.raw_text.split('\n').filter(s => s.trim());
+  let best = -1, gap = 4;
+  lines.forEach((s, i) => {
+    const m = s.match(/^\W*([01]?\d|2[0-3])[:.]([0-5]\d)(?:[:.][0-5]\d)?\b/);
+    const d = m ? Math.abs(m[1] * 60 + +m[2] - minute) : 99;
+    if (d < gap) { gap = d; best = i; }
+  });
+  return best < 0 ? '' : lines.slice(best, best + 3).join('\n').slice(0, 500);
+}
+function cueCard(cue) {
+  const answer = el('textarea', { class: 'field', rows: 3, 'aria-label': 'Hvad var tanken?' });
+  const around = saidAround(cue);
+  return el('article', { class: 'card' },
+    around && el('details', { open: true }, el('summary', {}, 'Det blev der talt om'), el('blockquote', {}, around)), answer,
+    el('div', { class: 'buttons' },
+      button('Gem', async () => {
+        if (!answer.value.trim()) throw { shown: 'Skriv lidt om tanken, eller spring over.' };
+        cues = cues.filter(c => c.id !== cue.id);
+        await queue(`${cue.raw_text}\n${answer.value.trim()}`, cue.id);
+      }, true),
+      button('Spring over', async () => {
+        // Stikordet lægges i idébanken, som det er. Først når det er lukket her, er vi færdige.
+        const [open] = await patch(`vega_captures?id=eq.${cue.id}&state=eq.ny`, { state: 'afsluttet' });
+        try { await rest('ideas', { method: 'POST', body: { title: open.raw_text, original_words: open.raw_text, capture_id: cue.id, cue_id: cue.id } }); }
+        catch (e) { await patch(`vega_captures?id=eq.${cue.id}`, { state: 'ny' }).catch(() => {}); throw e; }
+        flash = 'Stikordet ligger i idébanken.';
+        await refresh();
+      })));
+}
+
+// ── "Vis mine ideer om sommer" ──
+const ASK = /^\s*(?:vis|find)\s+(?:mig\s+)?(?:mine\s+|alle\s+)?(id[eé]er(?:ne)?|historier(?:ne)?)(?:\s+(?:om|med|til|fra)\s+(.+?))?\s*[?.!]*\s*$/i;
+async function runSearch(kindWord, about) {
+  const story = /^h/i.test(kindWord);
+  const rows = await rest(story ? 'stories?state=neq.droppet&order=created_at.desc' : 'ideas?state=neq.arkiv&order=created_at.desc');
+  const terms = (about || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = rows.filter(r => { const s = Object.values(r).flat().join(' ').toLowerCase(); return terms.every(t => s.includes(t)); });
+  search = { kind: story ? 'historie' : 'idé', hits, at: 0, about };
+}
+function searchCard() {
+  const r = search.hits[search.at], more = search.at + 1 < search.hits.length;
+  const close = () => { search = null; };
+  return el('article', { class: 'card' },
+    el('div', { class: 'meta' }, el('span', {}, 'Gemt ' + dateText(isoDay(new Date(r.created_at))))), el('h2', {}, r.title), facts(r, search.kind),
+    search.kind === 'idé' && r.task_id && el('p', { class: 'label' }, 'Den er blevet til en opgave i Nooty.'),
+    el('div', { class: 'buttons' },
+      search.kind === 'idé' && !r.task_id && button('Den laver vi', async () => {
+        r.task_id = await rest('rpc/vega_idea_to_task', { method: 'POST', body: { p_idea: r.id, p_tasks: nootyTasks({ title: r.title }) } });
+        flash = 'Den ligger nu som opgave i Nooty.';
+      }, true),
+      more && button('Næste', () => { search.at++; }), button('Luk', close)));
+}
+
+// ── Hvad skal vises lige nu? Højst ét kort ──
+const count = (n, kind) => `${n} ${KIND_NAMES[kind][n === 1 ? 0 : 1]}`;
+function summary(list) {
+  const parts = Object.keys(KIND_NAMES).map(k => [list.filter(p => p.kind === k).length, k]).filter(([n]) => n).map(([n, k]) => count(n, k));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} og ${parts.at(-1)}.` : parts[0] + '.';
+}
+const isStuck = c => c.state === 'ny' || (c.state === 'behandles' && Date.now() - Date.parse(c.last_attempt || c.created_at) > STUCK_MS);
+
+function choose() {
+  if (outbox.length && !sending) return { key: 'out' + sendError, message: sendError || 'Teksten er gemt på denne enhed. Jeg sender den, når der er forbindelse.', card: () => el('div', { class: 'buttons' }, button('Prøv nu', flush)) };
+  if (!loaded) return { key: 'load' + offline, note: offline ? why : '', message: offline ? 'Jeg kan ikke få fat i Nooty lige nu.' : 'Et øjeblik…', card: offline ? () => el('div', { class: 'buttons' }, button('Prøv igen', refresh)) : null };
+
+  if (search) return search.hits.length
+    ? { key: ['s', search.at, search.hits[search.at].id, search.hits[search.at].task_id], message: search.about ? `Om ${search.about}` : search.kind === 'idé' ? 'Dine ideer' : 'Dine historier', card: searchCard }
+    : { key: 's0', message: 'Jeg fandt ikke noget.', card: () => el('div', { class: 'buttons' }, button('Luk', () => { search = null; })) };
+
+  const p = proposals.find(x => x.id === editing && x.state === 'venter') || captures.map(c => proposals.find(x => x.capture_id === c.id && x.state === 'venter')).find(Boolean);
+  if (p) {
+    const all = proposals.filter(x => x.capture_id === p.capture_id), first = all.every(x => x.state === 'venter');
+    const capture = captures.find(c => c.id === p.capture_id);
+    return { key: ['p', p, editing === p.id, all.map(x => x.state)], message: first ? summary(all) : 'Næste', note: first ? capture?.error : '', card: () => editing === p.id ? editCard(p) : proposalCard(p) };
+  }
+  const empty = captures.find(c => c.state === 'klar');
+  if (empty) return { key: ['e', empty.id], message: 'Jeg fandt ikke noget at gemme.', note: empty.error, card: () => el('div', {},
+    el('p', { class: 'label' }, 'Gem teksten som'),
+    el('div', { class: 'buttons' }, ['opgave', 'historie', 'idé'].map(k => button(KIND_NAMES[k][0].replace(/^./, s => s.toUpperCase()), () => retry(empty.id, k)))),
+    el('div', { class: 'links' }, link('Luk', async () => { await closeCapture(empty.id); await refresh(); }))) };
+
+  const failed = captures.find(c => c.state === 'fejlet' || isStuck(c));
+  if (failed) return { key: ['f', failed.id, failed.error], message: failed.error || 'Teksten er gemt, men ikke sorteret endnu.', card: () => el('div', {},
+    el('div', { class: 'buttons' }, button('Prøv igen', () => retry(failed.id), true)),
+    el('div', { class: 'links' }, link('Læg den væk', async () => { await closeCapture(failed.id); await refresh(); }))) };
+
+  if (sending || captures.length) return { key: 'w', message: sending ? 'Gemmer…' : 'Teksten er gemt. Jeg læser den igennem.' };
+
+  if (lastCue && cues.some(c => c.id === lastCue)) return { key: ['c', lastCue], message: 'Gemt.', card: () => el('div', { class: 'links' },
+    Object.keys(KIND_NAMES).map(k => link(`Det er en ${k}`, () => retry(lastCue, k)))) };
+
+  const cue = cues.find(c => (meeting && meeting.created_at > c.created_at) || Date.now() - Date.parse(c.created_at) > CUE_WAIT_MS);
+  if (cue) return { key: ['q', cue.id], message: `Du skrev "${cue.raw_text}" kl. ${clock(cue.created_at)}. Hvad var tanken?`, card: () => cueCard(cue) };
+
+  const next = nextTask();
+  if (!next) return { key: 'idle', message: 'Hvad har du på hjerte?' };
+  return { key: ['n', next.id, next.title, next.deadline], message: 'Næste', card: () => el('article', { class: 'card' },
+    el('h2', {}, next.title), next.deadline >= dayFrom(0) && el('p', { class: 'date' }, 'Frist ' + dateText(next.deadline)),
+    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next.title); }, true))) };
+}
+function nextTask() {
+  const parents = new Set(tasks.filter(t => t.parentId && !t.done).map(t => String(t.parentId)));
+  return tasks.filter(t => t.title && !t.done && t.deadline && !parents.has(String(t.id)) && !waiting.has(String(t.id)))
+    .sort((a, b) => a.deadline.localeCompare(b.deadline))[0];
+}
+
+let pollTimer = null;
+function render() {
+  clearTimeout(pollTimer);
+  if (!document.hidden && captures.some(c => c.state === 'behandles' && !isStuck(c))) pollTimer = setTimeout(refresh, 2500);
+  if (busy) return;
+  const v = choose(), key = JSON.stringify(v.key);
+  $('message').textContent = flash || v.message;
+  $('note').textContent = flash && !['Næste', 'Gemt.'].includes(v.message) && v.card ? v.message : v.note || '';
+  $('note').hidden = !$('note').textContent;
+  if (key === shownKey) return; // samme kort: rør ikke det, Brian er ved at skrive
+  shownKey = key;
+  $('middle').replaceChildren(...(v.card ? [v.card()] : []));
+  $('middle').scrollTop = 0;
+}
+
+// ── Tekstfeltet ──
+function fit() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; store('vega_draft', t.value); }
+$('text').addEventListener('input', fit);
+$('text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('compose').requestSubmit(); }
+});
+$('compose').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text) return;
+  $('text').value = ''; fit(); $('text').focus();
+  flash = ''; search = null; lastCue = null;
+  const ask = text.match(ASK);
+  if (ask) run(() => runSearch(ask[1], ask[2])); else queue(text);
+});
+
+// ── Pomodoro. Regnes fra et sluttidspunkt, så den passer, selv om skærmen har været slukket ──
+const LENGTHS = { fokus: 25, pause: 10, lang: 15 };
+const PHASES = { fokus: 'Fokus', pause: 'Pause', lang: 'Lang pause' };
+let settings = { ...LENGTHS, ...load('vega_pomo_settings', {}) };
+let pomo = { phase: 'fokus', round: 1, end: null, left: null, title: '', ...load('vega_pomo', {}) };
+const total = () => settings[pomo.phase] * 60000;
+const left = () => pomo.end ? pomo.end - Date.now() : pomo.left ?? total();
+function nextPhase() {
+  const round = pomo.phase === 'fokus' ? pomo.round : pomo.phase === 'lang' ? 1 : pomo.round + 1;
+  const phase = pomo.phase !== 'fokus' ? 'fokus' : pomo.round >= 4 ? 'lang' : 'pause';
+  pomo = { ...pomo, phase, round, end: null, left: null };
+  store('vega_pomo', pomo);
+}
+let audio = null;
+function signal() {
+  navigator.vibrate?.([200, 100, 200]);
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.frequency.value = 660; g.gain.setValueAtTime(.2, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.2);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 1.2);
+}
+function drawPomo() {
+  if (pomo.end && left() <= 0) { nextPhase(); signal(); }
+  const s = Math.max(0, Math.ceil(left() / 1000));
+  const text = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const started = pomo.end || pomo.left !== null;
+  $('time').textContent = text;
+  $('phase').textContent = PHASES[pomo.phase];
+  $('task').textContent = pomo.title;
+  $('round').textContent = `Runde ${pomo.round} af 4`;
+  $('bar').style.strokeDashoffset = 1 - Math.min(1, left() / total());
+  $('pomo-go').textContent = pomo.end ? 'Pause' : started ? 'Fortsæt' : 'Start';
+  $('to-pomo').textContent = started ? text : 'Pomodoro';
+  document.title = pomo.end ? `${text} Vega` : 'Vega';
+}
+function startPomo() {
+  try { audio ||= new AudioContext(); audio.resume(); } catch (e) { /* uden lyd */ }
+  pomo = { ...pomo, end: Date.now() + left(), left: null };
+  store('vega_pomo', pomo); drawPomo();
+}
+function startFor(title) {
+  pomo.title = title;
+  if (!pomo.end) { if (pomo.phase !== 'fokus') nextPhase(); startPomo(); } else { store('vega_pomo', pomo); drawPomo(); }
+  show(true);
+}
+$('pomo-go').addEventListener('click', () => {
+  if (pomo.end) { pomo = { ...pomo, left: Math.max(0, left()), end: null }; store('vega_pomo', pomo); drawPomo(); } else startPomo();
+});
+$('pomo-skip').addEventListener('click', () => { nextPhase(); drawPomo(); });
+for (const k of Object.keys(LENGTHS)) {
+  $('set-' + k).value = settings[k];
+  $('set-' + k).addEventListener('change', e => {
+    const n = Math.round(+e.target.value);
+    settings[k] = n >= 1 && n <= 180 ? n : LENGTHS[k];
+    e.target.value = settings[k]; store('vega_pomo_settings', settings); drawPomo();
+  });
+}
+setInterval(drawPomo, 500);
+
+// ── Skift mellem de to visninger ──
+function show(pomodoro) {
+  $('track').classList.toggle('pomo', pomodoro);
+  $('vega-view').inert = pomodoro; $('pomo-view').inert = !pomodoro;
+}
+$('to-pomo').addEventListener('click', () => show(true));
+$('to-vega').addEventListener('click', () => show(false));
+let touch = null;
+$('track').addEventListener('touchstart', e => {
+  touch = e.touches.length === 1 && !e.target.closest('input, textarea, select') ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+}, { passive: true });
+$('track').addEventListener('touchend', e => {
+  if (!touch) return;
+  const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
+  touch = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) show(dx < 0);
+}, { passive: true });
+$('stage').addEventListener('scroll', () => { $('stage').scrollLeft = 0; });
+
+// ── Start ──
+drawPomo();
+$('text').value = load('vega_draft', ''); fit();
+if (!URL_ || !KEY_) {
+  $('message').textContent = 'Vega kender ikke din Nooty på denne enhed endnu.';
+  $('middle').append(el('p', {}, 'Åbn ', el('a', { href: 'index.html', style: 'color:var(--gold)' }, 'Nooty'), ', forbind den til Supabase, og kom tilbage.'));
+  $('compose').hidden = true;
+} else {
+  NootyLogin.require().then(async () => {
+    await refresh();
+    await flush();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { drawPomo(); flush(); refresh(); } });
+    window.addEventListener('online', () => { flush(); refresh(); });
+    setInterval(() => { if (outbox.length) flush(); }, 30000);
+  });
+}
+</script>
+</body>
+</html>

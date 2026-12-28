@@ -64,7 +64,12 @@
   #compose { display:flex; gap:10px; align-items:flex-end; padding-top:12px; }
   #text { flex:1; min-height:56px; max-height:34dvh; border-radius:16px; }
   #text::placeholder { color:var(--soft); }
-  #send { flex:none; width:56px; min-height:56px; border-radius:50%; font-size:24px; line-height:1; padding:0; }
+  #send { flex:none; width:64px; min-height:64px; border-radius:50%; font-size:24px; line-height:1; padding:0; display:grid; place-items:center; }
+  #compose.rec #send { box-shadow:0 0 0 7px rgba(255,182,18,.3); }
+  #recording { flex:1; min-height:64px; display:flex; align-items:center; justify-content:space-between; font-variant-numeric:tabular-nums; }
+  .choices { display:grid; gap:10px; margin-top:16px; }
+  .choices:first-child { margin-top:0; }
+  a.link { display:inline-flex; align-items:center; }
 
   #pomo { align-items:center; }
   #pomo .top { width:100%; }
@@ -92,7 +97,8 @@
     <div id="middle"></div>
     <form id="compose">
       <textarea id="text" class="field" rows="1" aria-label="Skriv til Vega" placeholder="Skriv en tanke, eller indsæt et møde"></textarea>
-      <button id="send" class="btn main" type="submit" aria-label="Gem">↑</button>
+      <div id="recording" hidden><span id="rec-time"></span><button class="link" id="rec-cancel" type="button">Annuller</button></div>
+      <button id="send" class="btn main" type="submit"></button>
     </form>
   </div></main>
 
@@ -116,15 +122,19 @@
 </div></div>
 
 <script src="js/nooty-login.js"></script>
+<script src="js/vega-tale.js"></script>
 <script>
-// Vega, trin 1: indbakke, godkendelse, stikord, idébank og Pomodoro.
-// Teksten sorteres af funktionen vega-inbox. "Behold" gemmes af databasefunktionen vega_accept.
+// Vega: indbakke, godkendelse, stikord, idébank og Pomodoro (trin 1), tale og kommandoer (trin 2).
+// Lange tekster sorteres af funktionen vega-inbox, og "Behold" gemmes af databasefunktionen vega_accept.
+// Tale og korte kommandoer forstås af vega-command. Alt, der kan fortrydes, udføres af vega_do.
 const $ = id => document.getElementById(id);
 const URL_ = (localStorage.getItem('fb_sb_url') || '').replace(/\/$/, '');
 const KEY_ = localStorage.getItem('fb_sb_key') || '';
 const KIND_NAMES = { 'opgave': ['opgave', 'opgaver'], 'historie': ['historie', 'historier'], 'idé': ['idé', 'ideer'] };
 const STUCK_MS = 5 * 60000;       // så længe må en tekst være under behandling
 const CUE_WAIT_MS = 3 * 3600000;  // stikord uden et møde tages op efter tre timer
+const RECEIPT_MS = 10 * 60000;    // så længe vises en kvittering og kan fortrydes
+const ANSWER_MS = 2 * 60000;      // så længe hører det næste, der siges, til Vegas spørgsmål
 
 // Samme typer som OPGAVE_TYPES i index.html
 const TASK_TYPES = [
@@ -190,7 +200,7 @@ async function patch(path, body) {
 }
 
 // ── Tilstand ──
-let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), meeting = null;
+let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], receipt = null, meeting = null;
 let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
 
 // Make gemmer nogle opgaver som tekst, og teksten kan have fejl. Samme rettelser som
@@ -209,18 +219,21 @@ function readTask(row) {
 
 async function refresh() {
   try {
-    const [open, cueRows, projects, meta] = await Promise.all([
+    const [open, cueRows, projects, meta, replies] = await Promise.all([
       rest('vega_captures?select=id,source,state,error,created_at,last_attempt&state=in.(ny,behandles,klar,fejlet)&source=neq.stikord&order=created_at'),
       rest('vega_captures?select=id,raw_text,created_at&source=eq.stikord&state=eq.ny&order=created_at'),
       rest('projects?select=id,data&order=id.desc&limit=2000'),
-      rest('vega_task_meta?select=task_id&waiting_on=not.is.null'),
+      rest('vega_task_meta?select=task_id,waiting_on,ready&or=(waiting_on.not.is.null,ready.not.is.null)'),
+      rest('vega_captures?select=id,reply,created_at&reply=not.is.null&order=created_at.desc&limit=1'),
     ]);
-    const ready = open.filter(c => c.state === 'klar').map(c => c.id);
-    const found = ready.length ? await rest(`vega_proposals?capture_id=in.(${ready})&order=position`) : [];
+    const sorted = open.filter(c => c.state === 'klar').map(c => c.id);
+    const found = sorted.length ? await rest(`vega_proposals?capture_id=in.(${sorted})&order=position`) : [];
     const latest = cueRows.length ? await rest('vega_captures?select=raw_text,created_at&source=in.(møde,mail)&state=in.(klar,afsluttet)&order=created_at.desc&limit=1') : [];
     captures = open; proposals = found; cues = cueRows; meeting = latest[0] || null;
     tasks = projects.map(readTask).filter(Boolean);
-    waiting = new Set(meta.map(m => String(m.task_id)));
+    waiting = new Set(meta.filter(m => m.waiting_on).map(m => String(m.task_id)));
+    ready = meta.filter(m => m.ready).map(m => ({ ...m.ready, task: tasks.find(t => t.id === m.task_id && !t.done) })).filter(r => r.task);
+    receipt = replies[0] || null;
     loaded = true; offline = false;
     // Er alle kort i en tekst besvaret, er teksten afsluttet
     const answered = open.filter(c => found.some(p => p.capture_id === c.id) && !found.some(p => p.capture_id === c.id && p.state === 'venter'));
@@ -252,22 +265,79 @@ async function run(fn) {
 let outbox = load('vega_outbox', []);
 let sending = false;
 function queue(text, cueId) {
-  outbox.push({ request_id: (cueId ? `cue:${cueId}:` : '') + uuid(), text, cueId });
+  return add({ request_id: (cueId ? `cue:${cueId}:` : '') + uuid(), text, cueId });
+}
+function add(item) {
+  outbox.push(item);
   store('vega_outbox', outbox);
   return flush();
 }
+
+// Optagelser fylder for meget til localStorage, så de ligger i IndexedDB, til de er skrevet ned
+function recordings(mode, action) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('vega', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('tale');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('tale', mode), r = action(tx.objectStore('tale'));
+      tx.oncomplete = () => { open.result.close(); resolve(r.result); };
+      tx.onerror = tx.onabort = () => { open.result.close(); reject(tx.error); };
+    };
+  });
+}
+async function queueSpeech(audio) {
+  const request_id = uuid();
+  await recordings('readwrite', s => s.put(audio, request_id));
+  return add({ request_id, speech: true });
+}
+
+// Hvad skal der ske med teksten? Lange tekster og stikord går i indbakken, resten er kommandoer
+const isUndo = text => /^(nej[,.]?\s+)?(fortryd|slet den|slet det)\b/i.test(text);
+const isAsked = () => !!receipt?.reply.question && Date.now() - Date.parse(receipt.created_at) < ANSWER_MS;
+function isCommand(text) {
+  if (text.length > 300 || text.includes('\n')) return false;
+  const n = text.split(/\s+/).length;
+  const cue = !/[.!?]$/.test(text) && (n <= 2 || (n <= 5 && text.includes(',')));
+  return !cue || isUndo(text) || isAsked();
+}
+// Skriver talen ned. Falsk, hvis der ikke var noget at bruge
+async function hear(item) {
+  const audio = await recordings('readonly', s => s.get(item.request_id));
+  if (!audio) return false;
+  try {
+    const { text } = await api('/functions/v1/vega-command', { method: 'POST', body: { audio }, timeout: 45000 });
+    item.text = text;
+  } catch (e) {
+    if (![400, 413, 422].includes(e.status)) throw e;
+    flash = e.shown || 'Optagelsen kunne ikke bruges.';
+  }
+  const ask = item.text?.match(ASK);
+  if (ask) { await runSearch(ask[1], ask[2]); item.text = ''; }
+  item.speech = false; item.spoken = true; item.command = !!item.text && isCommand(item.text);
+  store('vega_outbox', outbox);
+  await recordings('readwrite', s => s.delete(item.request_id)).catch(() => {});
+  render();
+  return !!item.text;
+}
 async function flush() {
   if (sending || !outbox.length) return;
-  sending = true; render();
+  sending = true; flash = ''; render();
   while (outbox.length) {
     const item = outbox[0];
     try {
+      if (item.speech && !(await hear(item))) { outbox.shift(); store('vega_outbox', outbox); sendError = ''; continue; }
+      if (item.command) {
+        await api('/functions/v1/vega-command', { method: 'POST', body: { request_id: item.request_id, text: item.text, spoken: !!item.spoken }, timeout: 45000 });
+        lastCue = null; outbox.shift(); store('vega_outbox', outbox); sendError = '';
+        continue;
+      }
       const r = await api('/functions/v1/vega-inbox', { method: 'POST', body: { request_id: item.request_id, text: item.text }, timeout: 30000 });
       flash = r.source === 'stikord' ? `Gemt: ${item.text}` : '';
       lastCue = r.source === 'stikord' ? r.capture_id : null;
       if (item.cueId) await patch(`vega_captures?id=eq.${item.cueId}`, { state: 'afsluttet' }).catch(() => {});
     } catch (e) {
-      if (e.status !== 400 && e.status !== 413) { sendError = e.shown || (e.status ? `Vega-funktionen svarer ikke, som den skal (${e.status}). Teksten ligger på denne enhed.` : ''); break; }
+      if (e.status !== 400 && e.status !== 413) { sendError = e.shown || (e.status ? `Vega-funktionen svarer ikke, som den skal (${e.status}). ${item.speech ? 'Optagelsen' : 'Teksten'} ligger på denne enhed.` : ''); break; }
       // Teksten kan ikke bruges, som den er, så giv den tilbage til feltet
       $('text').value = [item.text, $('text').value].filter(Boolean).join('\n\n'); fit();
       flash = e.shown || 'Teksten kunne ikke gemmes.';
@@ -352,16 +422,11 @@ function proposalCard(p) {
   const c = p.content;
   const setDate = deadline => run(async () => { await saveContent(p, { ...c, deadline, question: null, deadline_text: deadline ? c.deadline_text : null }); });
   const askDate = p.kind === 'opgave' && !c.deadline && !c.update_task_id && (c.question || c.deadline_text);
-  const friday = dayFrom(((5 - new Date().getDay() + 7) % 7) || 7);
   return el('article', { class: 'card' },
     el('div', { class: 'meta' }, el('span', {}, KIND_NAMES[p.kind][0].replace(/^./, s => s.toUpperCase())), all.length > 1 && el('span', {}, `${all.indexOf(p) + 1} af ${all.length}`)),
     el('h2', {}, c.title), facts(c, p.kind),
     c.question && el('p', { class: 'ask' }, c.question),
-    askDate && el('div', { class: 'row' },
-      el('button', { type: 'button', class: 'chip', on: () => setDate(dayFrom(1)) }, 'I morgen'),
-      friday !== dayFrom(1) && el('button', { type: 'button', class: 'chip', on: () => setDate(friday) }, 'Fredag'),
-      el('button', { type: 'button', class: 'chip', on: () => setDate(null) }, 'Ingen frist'),
-      el('input', { type: 'date', class: 'chip field', style: 'width:auto', 'aria-label': 'Vælg dato', onchange: e => e.target.value && setDate(e.target.value) })),
+    askDate && dateChips(setDate),
     p.source_quote && p.source_quote !== c.original_words && el('details', {}, el('summary', {}, 'Hvor kommer det fra?'), el('blockquote', {}, p.source_quote)),
     el('div', { class: 'buttons' },
       noChange(c) ? button('Opret ny', () => saveContent(p, { ...c, title: c.new_title || c.title, update_task_id: undefined }))
@@ -436,6 +501,62 @@ function cueCard(cue) {
       })));
 }
 
+// ── Kvittering, spørgsmål og "færdig med" ──
+const act = (action, p) => rest('rpc/vega_do', { method: 'POST', body: { p_request: uuid(), p_action: action, p } }).then(refresh);
+const seen = () => { store('vega_seen', receipt.id); };
+function mailDraft(email) {
+  if (!email?.body) return null;
+  const text = `${email.subject}\n\n${email.body}`;
+  return el('details', {}, el('summary', {}, 'Kladde til en mail'), el('blockquote', {}, text),
+    el('div', { class: 'links' },
+      el('a', { class: 'link', href: `mailto:?subject=${encodeURIComponent(email.subject)}&body=${encodeURIComponent(email.body.replace(/\n/g, '\r\n'))}` }, 'Åbn i mail'),
+      link('Kopiér', async () => {
+        try { await navigator.clipboard.writeText(text); } catch (e) { throw { shown: 'Jeg kunne ikke kopiere. Markér teksten i stedet.' }; }
+        flash = 'Kopieret.';
+      })));
+}
+function dateChips(set) {
+  const friday = dayFrom(((5 - new Date().getDay() + 7) % 7) || 7);
+  return el('div', { class: 'row' },
+    el('button', { type: 'button', class: 'chip', on: () => set(dayFrom(1)) }, 'I morgen'),
+    friday !== dayFrom(1) && el('button', { type: 'button', class: 'chip', on: () => set(friday) }, 'Fredag'),
+    el('button', { type: 'button', class: 'chip', on: () => set(null) }, 'Ingen frist'),
+    el('input', { type: 'date', class: 'chip field', style: 'width:auto', 'aria-label': 'Vælg dato', onchange: e => e.target.value && set(e.target.value) }));
+}
+function receiptCard() {
+  const r = receipt.reply, taskId = r.task_id || r.ref;
+  const undo = () => act('fortryd', { action_id: r.action_id });
+  // Gættede Vega forkert, fortrydes det, og teksten kommer tilbage som et kort af den rigtige slags
+  const change = async (id, kind) => {
+    await undo();
+    seen();
+    await patch(`vega_captures?id=eq.${id}`, { state: 'ny' });
+    await retry(id, kind);
+  };
+  const other = ['opgave', 'idé', 'historie'].includes(r.intent) ? Object.keys(KIND_NAMES).filter(k => k !== r.intent) : [];
+  const publish = value => act('må_udgives', { story_id: r.ref, value, reply: { title: r.title, message: value === 'ja' ? 'Noteret: Den må komme ud.' : 'Noteret: Den må ikke komme ud endnu.' } });
+  const setDate = deadline => run(() => deadline ? act('frist', { task_id: taskId, deadline, reply: { title: r.title, message: 'Fristen er sat.', deadline } }) : seen());
+  return el('article', { class: 'card' },
+    r.title && el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)),
+    r.subtasks?.length ? [el('span', { class: 'label' }, 'Delopgaver'), el('ul', {}, r.subtasks.map(t => el('li', {}, t)))] : null,
+    r.question && r.message && el('p', { class: 'ask' }, r.question), mailDraft(r.email),
+    r.ask === 'frist' && dateChips(setDate),
+    r.options?.length ? el('div', { class: 'choices' }, r.options.map(o => button(o.label + (o.deadline ? ` (frist ${dateText(o.deadline)})` : ''), () => act(o.action, o.p)))) : null,
+    r.ask === 'udgiv' ? el('div', { class: 'buttons' }, button('Ja', () => publish('ja'), true), button('Ikke endnu', () => publish('nej')))
+      : el('div', { class: 'buttons' }, button(r.options?.length ? 'Ingen af dem' : 'OK', seen, !r.question), r.action_id && button('Fortryd', undo)),
+    el('div', { class: 'links' }, r.ask === 'udgiv' && [link('Ved ikke', seen), link('Fortryd', undo)], other.map(k => link(`Det er en ${k}`, () => change(receipt.id, k)))));
+}
+function readyCard({ task, email }) {
+  const open = tasks.filter(t => String(t.parentId) === String(task.id) && !t.done);
+  return el('article', { class: 'card' },
+    el('h2', {}, task.title), task.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(task.deadline)),
+    open.length ? [el('span', { class: 'label' }, 'Disse delopgaver lukkes også'), el('ul', {}, open.map(t => el('li', {}, t.title)))] : null,
+    mailDraft(email),
+    el('div', { class: 'buttons' },
+      button('Færdig', () => act('afslut', { task_id: String(task.id), reply: { title: task.title, message: 'Godt gået. Den er lukket.', email: email || null } }), true),
+      button('Ikke endnu', () => act('ikke_færdig', { task_id: String(task.id), reply: { title: task.title, message: 'Den er stadig åben.' } }))));
+}
+
 // ── "Vis mine ideer om sommer" ──
 const ASK = /^\s*(?:vis|find)\s+(?:mig\s+)?(?:mine\s+|alle\s+)?(id[eé]er(?:ne)?|historier(?:ne)?)(?:\s+(?:om|med|til|fra)\s+(.+?))?\s*[?.!]*\s*$/i;
 async function runSearch(kindWord, about) {
@@ -468,12 +589,17 @@ function summary(list) {
 const isStuck = c => c.state === 'ny' || (c.state === 'behandles' && Date.now() - Date.parse(c.last_attempt || c.created_at) > STUCK_MS);
 
 function choose() {
-  if (outbox.length && !sending) return { key: 'out' + sendError, message: sendError || 'Teksten er gemt på denne enhed. Jeg sender den, når der er forbindelse.', card: () => el('div', { class: 'buttons' }, button('Prøv nu', flush)) };
+  if (sending && (outbox[0]?.speech || outbox[0]?.command)) return { key: 'h', message: outbox[0].speech ? 'Lytter…' : `"${outbox[0].text}"`, note: outbox[0].speech ? '' : 'Et øjeblik…' };
+  if (outbox.length && !sending) return { key: 'out' + sendError, message: sendError || `${outbox[0].speech ? 'Optagelsen' : 'Teksten'} er gemt på denne enhed. Jeg sender den, når der er forbindelse.`, card: () => el('div', { class: 'buttons' }, button('Prøv nu', flush)) };
   if (!loaded) return { key: 'load' + offline, note: offline ? why : '', message: offline ? 'Jeg kan ikke få fat i Nooty lige nu.' : 'Et øjeblik…', card: offline ? () => el('div', { class: 'buttons' }, button('Prøv igen', refresh)) : null };
 
   if (search) return search.hits.length
     ? { key: ['s', search.at, search.hits[search.at].id, search.hits[search.at].task_id], message: search.about ? `Om ${search.about}` : search.kind === 'idé' ? 'Dine ideer' : 'Dine historier', card: searchCard }
     : { key: 's0', message: 'Jeg fandt ikke noget.', card: () => el('div', { class: 'buttons' }, button('Luk', () => { search = null; })) };
+
+  const shown = receipt && receipt.reply.intent !== 'færdig' && receipt.id !== load('vega_seen', '') && Date.now() - Date.parse(receipt.created_at) < RECEIPT_MS;
+  if (shown) return { key: ['r', receipt.id], message: receipt.reply.message || receipt.reply.question, card: receiptCard };
+  if (ready.length) return { key: ['d', ready[0].task.id, ready[0].at], message: 'Er den færdig?', card: () => readyCard(ready[0]) };
 
   const p = proposals.find(x => x.id === editing && x.state === 'venter') || captures.map(c => proposals.find(x => x.capture_id === c.id && x.state === 'venter')).find(Boolean);
   if (p) {
@@ -527,20 +653,59 @@ function render() {
   $('middle').scrollTop = 0;
 }
 
-// ── Tekstfeltet ──
-function fit() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; store('vega_draft', t.value); }
+// ── Tekstfeltet og mikrofonen ──
+const MIC = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>';
+let speaking = '', speakTimer = null; // '', 'åbner', 'optager' eller 'gemmer'
+function drawCompose() {
+  const typing = !!$('text').value.trim();
+  $('compose').classList.toggle('rec', speaking === 'optager');
+  $('text').hidden = !!speaking; $('recording').hidden = !speaking;
+  $('send').disabled = speaking === 'åbner' || speaking === 'gemmer';
+  $('send').innerHTML = speaking || typing ? '↑' : MIC;
+  $('send').setAttribute('aria-label', speaking ? 'Stop og send' : typing ? 'Gem' : 'Tal til Vega');
+}
+async function startSpeech() {
+  speaking = 'åbner'; flash = ''; search = null;
+  $('rec-time').textContent = 'Åbner mikrofonen…'; drawCompose();
+  try {
+    await VegaTale.start({ onLimit: endSpeech });
+    if (speaking !== 'åbner') return; // fortrudt imens
+    speaking = 'optager';
+    const from = Date.now(), show = () => { $('rec-time').textContent = `Optager… ${Math.floor((Date.now() - from) / 1000)} sek.`; };
+    show(); speakTimer = setInterval(show, 500);
+  } catch (e) { speaking = ''; flash = e.message; render(); }
+  drawCompose();
+}
+async function endSpeech() {
+  if (speaking !== 'optager') return;
+  clearInterval(speakTimer);
+  speaking = 'gemmer'; $('rec-time').textContent = 'Et øjeblik…'; drawCompose();
+  let sent = null;
+  try {
+    const { audio } = await VegaTale.stop();
+    sent = queueSpeech(audio);
+  } catch (e) { flash = e.message; render(); }
+  speaking = ''; drawCompose();
+  await sent?.catch(() => { flash = 'Optagelsen kunne ikke gemmes. Prøv igen.'; render(); });
+}
+$('rec-cancel').addEventListener('click', () => { clearInterval(speakTimer); VegaTale.cancel(); speaking = ''; drawCompose(); });
+
+function fit() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; store('vega_draft', t.value); drawCompose(); }
 $('text').addEventListener('input', fit);
 $('text').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('compose').requestSubmit(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); if ($('text').value.trim()) $('compose').requestSubmit(); }
 });
 $('compose').addEventListener('submit', e => {
   e.preventDefault();
+  if (speaking) return endSpeech();
   const text = $('text').value.trim();
-  if (!text) return;
+  if (!text) return startSpeech();
   $('text').value = ''; fit(); $('text').focus();
   flash = ''; search = null; lastCue = null;
   const ask = text.match(ASK);
-  if (ask) run(() => runSearch(ask[1], ask[2])); else queue(text);
+  if (ask) run(() => runSearch(ask[1], ask[2]));
+  else if (isCommand(text)) add({ request_id: uuid(), text, command: true });
+  else queue(text);
 });
 
 // ── Pomodoro. Regnes fra et sluttidspunkt, så den passer, selv om skærmen har været slukket ──

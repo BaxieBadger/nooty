@@ -55,6 +55,40 @@ const VegaHuller = (() => {
     const { questions } = texts(hole);
     return { subject: name(a), body: `Hej${person ? ' ' + person : ''}\n\nDet handler om ${name(a)}, ${when}.\n\n${questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}\n\nHilsen Brian` };
   }
-  return { DAYS, MAX, between, workdays, name, find, texts, letter };
+
+  // ── Mandagsmødet: højst fem ting at spørge om. Det, der haster mest, kommer først ──
+  const MEETING = { day: 1, from: 7, to: 12, start: 'kl. 10' }; // listen er klar fra kl. 7 og vises til kl. 12
+  const isMeetingTime = (now, iso) => now.getDay() === MEETING.day && now.getHours() >= MEETING.from && now.getHours() < MEETING.to && !isHoliday(iso);
+  function holeQuestion({ activity: a, phase }) {
+    if (phase === 'før') return isPaper(a) ? 'Hvad er den vigtigste historie i det nye nummer?' : 'Hvornår kommer invitationen?';
+    if (phase === 'under') return 'Hvem dækker, og hvem tager billeder?';
+    return isContest(a) ? 'Hvem vandt, og hvem har billeder?' : 'Hvordan gik det, og hvem har billeder?';
+  }
+  // asks: ubesvarede spørgsmål som { id, person, title, due }. stories: spottede historier.
+  // En invitation, der er kommet, skal Brian selv lægge op, så den er ikke et spørgsmål til mødet.
+  function agenda(holes, asks, stories, today) {
+    const recent = s => s.event_date ? s.event_date >= add(today, -5) : s.created_at.slice(0, 10) >= add(today, -30);
+    return [
+      ...holes.filter(h => !h.story).map(h => ({ key: h.key, kind: 'punkt', title: name(h.activity), date: h.activity.start_date, question: holeQuestion(h), due: h.due, ref: h })),
+      ...asks.map(f => ({ key: f.id, kind: 'svar', title: f.title, question: `Har ${f.person} et svar?`, due: f.due, ref: f })),
+      ...stories.filter(s => recent(s) && (s.missing?.length || s.may_publish === 'ukendt')).map(s => ({ key: s.id, kind: 'historie', title: s.title, date: s.event_date,
+        question: s.missing?.length ? `Mangler: ${s.missing.join(', ')}` : 'Må den komme ud?', due: s.event_date || '9999', ref: s })),
+    ].sort((x, y) => x.due.localeCompare(y.due)).slice(0, MAX);
+  }
+  // Mandag til søndag. I weekenden er det den kommende uge
+  function week(today) {
+    const day = new Date(time(today)).getUTCDay(), monday = add(today, day === 6 ? 2 : day === 0 ? 1 : 1 - day);
+    return { from: monday, to: add(monday, 6), next: monday > today };
+  }
+  // Den linje i mødeteksten, hvor noget nævnes. Alle ordene skal stå i teksten, og mindst ét i linjen
+  function mention(text, words) {
+    const has = (s, w) => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'iu').test(s);
+    words = words.filter(Boolean);
+    if (!text || !words.length) return '';
+    const lines = text.split('\n').filter(l => l.trim()), near = lines.map((l, i) => lines.slice(i, i + 2).join('\n'));
+    return (lines.find(l => words.every(w => has(l, w))) || near.find(l => words.every(w => has(l, w))) || '').slice(0, 400);
+  }
+  const words = a => [a.title.replace(/^(DM|Temadag:)\s+/, ''), (a.place || '').split(',')[0]];
+  return { DAYS, MAX, MEETING, between, workdays, name, find, texts, letter, isMeetingTime, agenda, week, mention, words };
 })();
 if (typeof module !== 'undefined') module.exports = VegaHuller;

@@ -574,7 +574,12 @@ const isPreparing = m => m?.ai_state === 'pending' && Date.now() - Date.parse(m.
 const prepKey = t => { const m = prep.get(String(t.id)); return m && [m.ai_state, m.ai_at, m.suggested_subtasks, isPreparing(m)]; };
 const DRAFTS = { mail: 'Udkast til en mail', opslag: 'Udkast til et opslag', artikel: 'Udkast til en artikel', disposition: 'Forslag til disposition' };
 async function prepareNew() { if (await VegaKlar.ask()) await refresh(); }
-const prepareTask = t => api('/functions/v1/vega-prepare', { method: 'POST', body: { task_id: t.id } }).then(refresh);
+async function prepareTask(t) {
+  try { await api('/functions/v1/vega-prepare', { method: 'POST', body: { task_id: t.id } }); }
+  // Uden status har browseren stoppet svaret. Det sker også, når funktionen ikke findes i Supabase
+  catch (e) { throw { shown: e.shown || (navigator.onLine ? 'Jeg kan ikke få fat i vega-prepare i Supabase. Opgaven er ikke ændret.' : 'Der er ikke forbindelse til nettet. Opgaven er ikke ændret.') }; }
+  await refresh();
+}
 
 function draftBlock(t, m) {
   if (!m.first_draft) return null;
@@ -608,7 +613,9 @@ function subtaskBlock(t, m) {
 function prepBlock(t) {
   const m = prep.get(String(t.id));
   if (isPreparing(m)) return el('p', { class: 'label' }, 'Jeg er ved at gøre den klar…');
-  if (m?.ai_state !== 'done') return el('div', { class: 'links' }, link('Gør den klar', () => prepareTask(t)));
+  if (m?.ai_state !== 'done') return [
+    m && el('p', { class: 'label' }, 'Jeg nåede ikke at gøre den klar. Dine egne tekster er ikke ændret.'),
+    el('div', { class: 'links' }, link(m ? 'Prøv igen' : 'Gør den klar', () => prepareTask(t)))];
   const time = m.estimated_minutes && `Ca. ${m.estimated_minutes < 60 ? m.estimated_minutes + ' min.' : m.estimated_minutes / 60 + (m.estimated_minutes > 60 ? ' timer' : ' time')}`;
   return el('section', { class: 'prep', 'aria-label': 'Vegas forslag' },
     el('div', { class: 'meta' }, el('span', {}, 'Vegas forslag'), el('span', {}, [time, { dyb: 'kræver ro', admin: 'kan klares ind imellem' }[m.focus_type]].filter(Boolean).join(', '))),

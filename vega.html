@@ -216,6 +216,7 @@ async function patch(path, body) {
 
 // ── Tilstand ──
 let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], prep = new Map(), receipt = null, meeting = null;
+let deleting = null; // opgaven, Brian er ved at slette, med dens delopgaver
 let activities = [], activityStories = [], asked = [], asking = null, lastAnswer = null;
 let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
 
@@ -654,7 +655,8 @@ function preparedCard(t) {
   const done = () => patch(`vega_task_meta?task_id=eq.${t.id}`, { prep_seen: true }).then(refresh);
   return el('article', { class: 'card' },
     el('h2', {}, t.title), t.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(t.deadline)), prepBlock(t),
-    el('div', { class: 'buttons' }, button('OK', done, true), button('Start Pomodoro', async () => { await done(); startFor(t.title); })));
+    el('div', { class: 'buttons' }, button('OK', done, true), button('Start Pomodoro', async () => { await done(); startFor(t.title); })),
+    el('div', { class: 'links' }, deleteLink(t)));
 }
 
 // ── Hul-listen: aktiviteter, der mangler en historie. Højst fem ad gangen, ét kort ad gangen ──
@@ -762,6 +764,38 @@ function answerCard(f) {
     el('div', { class: 'links' }, link('Spørg mig i morgen', () => wait(f.id))));
 }
 
+// ── Slet en opgave. Sker først efter et ja, og på samme måde som i Nooty ──
+const deleteLink = t => link('Slet opgaven', async () => {
+  await refresh(); // så alle delopgaver er med
+  if (offline) throw { shown: 'Ingen forbindelse. Opgaven er ikke slettet.' };
+  const task = tasks.find(x => x.id === t.id);
+  if (task) deleting = { task, children: tasks.filter(x => String(x.parentId) === String(t.id)) };
+});
+function deleteCard({ task, children }) {
+  return el('article', { class: 'card' },
+    el('h2', {}, task.title), task.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(task.deadline)),
+    children.length ? [el('span', { class: 'label' }, 'Disse delopgaver bliver også slettet'), el('ul', {}, children.map(c => el('li', {}, c.title || 'Uden titel', c.done && ' (færdig)')))] : null,
+    el('p', { class: 'label' }, 'Det kan ikke fortrydes.'),
+    el('div', { class: 'buttons' }, button('Behold den', () => { deleting = null; }, true), button('Ja, slet', () => removeTask([task, ...children].map(x => x.id)))));
+}
+async function removeTask(ids) {
+  try { await rest(`projects?id=in.(${ids})`, { method: 'DELETE' }); } catch (e) { throw { shown: 'Opgaven blev ikke slettet. Prøv igen.' }; }
+  deleting = null;
+  let told = true;
+  try { await rememberDeleted(ids); } catch (e) { told = false; console.warn('Vega kunne ikke opdatere deletedIds:', e); }
+  await Promise.all(['vega_task_meta', 'followups'].map(t => rest(`${t}?task_id=in.(${ids})`, { method: 'DELETE' }).catch(() => {})));
+  await refresh();
+  flash = told ? 'Slettet.' : 'Slettet. Er Nooty åben et andet sted, så genindlæs den, ellers kan opgaven komme igen.';
+}
+// Ellers kan en enhed, der har Nooty åben, lægge opgaven tilbage. Se wallAddDeletedIds i wall.html
+async function rememberDeleted(ids) {
+  let value = (await rest('system_state?key=eq.meta&select=value'))[0]?.value;
+  if (typeof value === 'string') value = JSON.parse(value);
+  if (!value || typeof value !== 'object') throw new Error('meta mangler'); // skriv aldrig oven i noget, der ikke kan læses
+  const deletedIds = [...new Set([...(value.deletedIds || []), ...ids].map(String))].map(x => isNaN(x) ? x : Number(x));
+  await patch('system_state?key=eq.meta', { value: { ...value, deletedIds } });
+}
+
 // ── "Vis mine ideer om sommer" og "Vis opgaven om folderen" ──
 const ASK = /^\s*(?:vis|find)\s+(?:mig\s+)?(?:mine\s+|alle\s+)?(id[eé]er(?:ne)?|historier(?:ne)?|punkt(?:er|erne)|hul(?:ler|lerne)|opgave(?:n|r|rne)?)(?:\s+(?:om|med|til|fra)\s+(.+?))?\s*[?.!]*\s*$/i;
 async function runSearch(kindWord, about) {
@@ -819,6 +853,7 @@ function choose() {
     ? { key: ['s', search.at, search.hits[search.at].id, search.hits[search.at].task_id, search.kind === 'opgave' && prepKey(search.hits[search.at])], message: search.about ? `Om ${search.about}` : { 'idé': 'Dine ideer', historie: 'Dine historier', opgave: 'Dine opgaver' }[search.kind], card: searchCard }
     : { key: 's0', message: 'Jeg fandt ikke noget.', card: () => el('div', { class: 'buttons' }, button('Luk', () => { search = null; })) };
 
+  if (deleting) return { key: ['x', deleting.task.id], message: 'Er du sikker?', card: () => deleteCard(deleting) };
   if (asking) return { key: ['ha', asking.hole?.key || asking.followup.id], message: asking.hole ? 'Ret kladden, og send den selv.' : 'En venlig påmindelse. Send den selv.', card: askCard };
   if (holesFirst) { const v = chooseHole(); if (v) return v; holesFirst = false; }
 
@@ -861,7 +896,8 @@ function choose() {
   if (!next) return { key: 'idle', message: 'Hvad har du på hjerte?' };
   return { key: ['n', next.id, next.title, next.deadline, prepKey(next)], message: 'Næste', card: () => el('article', { class: 'card' },
     el('h2', {}, next.title), next.deadline >= dayFrom(0) && el('p', { class: 'date' }, 'Frist ' + dateText(next.deadline)), prepBlock(next),
-    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next.title); }, true))) };
+    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next.title); }, true)),
+    el('div', { class: 'links' }, deleteLink(next))) };
 }
 function chooseHole() {
   const f = dueAsk();
@@ -905,7 +941,7 @@ function drawCompose() {
   $('send').setAttribute('aria-label', speaking ? 'Stop og send' : typing ? 'Gem' : 'Tal til Vega');
 }
 async function startSpeech() {
-  speaking = 'åbner'; flash = ''; search = asking = null;
+  speaking = 'åbner'; flash = ''; search = asking = deleting = null;
   $('rec-time').textContent = 'Åbner mikrofonen…'; drawCompose();
   try {
     await VegaTale.start({ onLimit: endSpeech });
@@ -941,7 +977,7 @@ $('compose').addEventListener('submit', e => {
   const text = $('text').value.trim();
   if (!text) return startSpeech();
   $('text').value = ''; fit(); $('text').focus();
-  flash = ''; search = asking = null; lastCue = null;
+  flash = ''; search = asking = deleting = null; lastCue = null;
   const ask = text.match(ASK);
   if (ask) run(() => runSearch(ask[1], ask[2]));
   else if (isCommand(text)) add({ request_id: uuid(), text, command: true });

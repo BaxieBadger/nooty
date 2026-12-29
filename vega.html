@@ -41,7 +41,15 @@
   .card { background:var(--card); border-radius:18px; padding:18px; overflow-wrap:anywhere; }
   .card h2 { margin:4px 0 8px; font:700 21px/1.3 var(--body); }
   .card p { margin:8px 0; }
-  .card ul { margin:8px 0; padding-left:20px; }
+  .card ul, .card ol { margin:8px 0; padding-left:20px; }
+  .card ol li { margin-bottom:10px; }
+  .due { display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .due label { flex:1; min-width:0; margin:0; font-size:16px; color:var(--text); }
+  .due label .label { display:block; }
+  .due .field { flex:none; width:auto; }
+  .stay { position:sticky; bottom:-3px; padding:12px 0; margin-bottom:-12px; background:var(--card); }
+  .week h3 { margin:14px 0 0; font:700 16px var(--body); color:var(--gold); }
+  .week h3:first-child { margin-top:0; }
   .meta { display:flex; justify-content:space-between; gap:12px; font-size:14px; color:var(--soft); }
   .label { color:var(--soft); font-size:14px; }
   .date { color:var(--gold); font-weight:600; }
@@ -215,9 +223,12 @@ async function patch(path, body) {
 }
 
 // ── Tilstand ──
-let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], prep = new Map(), receipt = null, meeting = null;
+let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), waitingRows = [], ready = [], prep = new Map(), receipt = null, meeting = null;
+let agendaAt = null; // hvor langt Brian er i listen til mandagsmødet, 'alle', 'frister' eller null
+let newDates = {}; // nye frister, der er valgt, men ikke gemt endnu
+let weekView = null; // svaret på "Hvordan ser ugen ud?"
 let deleting = null; // opgaven, Brian er ved at slette, med dens delopgaver
-let activities = [], activityStories = [], asked = [], asking = null, lastAnswer = null;
+let activities = [], activityStories = [], asked = [], openStories = [], asking = null, lastAnswer = null;
 let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
 
 // Make gemmer nogle opgaver som tekst, og teksten kan have fejl. Samme rettelser som
@@ -240,16 +251,18 @@ async function refresh() {
       rest('vega_captures?select=id,source,state,error,created_at,last_attempt&state=in.(ny,behandles,klar,fejlet)&source=neq.stikord&order=created_at'),
       rest('vega_captures?select=id,raw_text,created_at&source=eq.stikord&state=eq.ny&order=created_at'),
       rest('projects?select=id,data&order=id.desc&limit=2000'),
-      rest('vega_task_meta?select=task_id,waiting_on,ready&or=(waiting_on.not.is.null,ready.not.is.null)'),
+      rest('vega_task_meta?select=task_id,waiting_on,waiting_since,ready&or=(waiting_on.not.is.null,ready.not.is.null)'),
       rest('vega_task_meta?select=task_id,ai_state,ai_at,estimated_minutes,focus_type,next_step,key_points,draft_kind,first_draft,suggested_subtasks,prep_seen&ai_state=not.is.null&order=ai_at.desc.nullslast&limit=150'),
       rest('vega_captures?select=id,reply,created_at&reply=not.is.null&order=created_at.desc&limit=1'),
     ]);
     const sorted = open.filter(c => c.state === 'klar').map(c => c.id);
     const found = sorted.length ? await rest(`vega_proposals?capture_id=in.(${sorted})&order=position`) : [];
-    const latest = cueRows.length ? await rest('vega_captures?select=raw_text,created_at&source=in.(møde,mail)&state=in.(klar,afsluttet)&order=created_at.desc&limit=1') : [];
+    const latest = cueRows.length ? await rest('vega_captures?select=raw_text,created_at&source=in.(møde,mail)&state=in.(klar,afsluttet)&order=created_at.desc&limit=1')
+      : await rest(`vega_captures?select=raw_text,created_at&source=eq.møde&state=in.(klar,afsluttet)&created_at=gte.${encodeURIComponent(new Date(new Date().setHours(0, 0, 0, 0)).toISOString())}&order=created_at.desc&limit=1`);
     await refreshHoles();
     captures = open; proposals = found; cues = cueRows; meeting = latest[0] || null;
     tasks = projects.map(readTask).filter(Boolean);
+    waitingRows = meta.filter(m => m.waiting_on);
     waiting = new Set(meta.filter(m => m.waiting_on).map(m => String(m.task_id)));
     prep = new Map(prepared.map(m => [String(m.task_id), m]));
     ready = meta.filter(m => m.ready).map(m => ({ ...m.ready, task: tasks.find(t => t.id === m.task_id && !t.done) })).filter(r => r.task);
@@ -272,11 +285,13 @@ async function refreshHoles() {
   let rows;
   try { rows = await rest(`activities?end_date=gte.${dayFrom(-holeDays.after)}&start_date=lte.${dayFrom(Math.max(holeDays.before, holeDays.during))}&order=start_date`); }
   catch (e) { if (e.status !== 404) throw e; activities = asked = []; return; } // tabellen er ikke oprettet endnu
-  const [stories, open] = await Promise.all([
+  const [stories, open, spotted] = await Promise.all([
     rows.length ? rest(`stories?select=id,activity_id,phase,state&activity_id=in.(${rows.map(a => a.id)})`) : [],
-    rest('followups?select=id,person,text,sent_on,next_reminder,stories(id,title,phase,state)&answered=is.false&story_id=not.is.null&order=next_reminder'),
+    rest('followups?select=id,person,text,sent_on,next_reminder,created_at,task_id,stories(id,title,phase,state,event_date,activity_id)&answered=is.false&order=next_reminder'),
+    rest('stories?select=id,title,event_date,missing,may_publish,created_at&state=eq.spottet&order=created_at.desc&limit=50'),
   ]);
-  activities = rows; activityStories = stories; asked = open.filter(f => f.stories?.state === 'venter');
+  activities = rows; activityStories = stories; openStories = spotted;
+  asked = open.filter(f => f.stories?.state === 'venter' || (!f.stories && f.task_id));
 }
 
 // Kører et tryk ad gangen, så et dobbelttryk ikke gør noget to gange
@@ -344,8 +359,8 @@ async function hear(item) {
     if (![400, 413, 422].includes(e.status)) throw e;
     flash = e.shown || 'Optagelsen kunne ikke bruges.';
   }
-  const ask = item.text?.match(ASK);
-  if (ask) { await runSearch(ask[1], ask[2]); item.text = ''; }
+  const local = item.text && localAnswer(item.text);
+  if (local) { await local(); item.text = ''; }
   item.speech = false; item.spoken = true; item.command = !!item.text && isCommand(item.text);
   store('vega_outbox', outbox);
   await recordings('readwrite', s => s.delete(item.request_id)).catch(() => {});
@@ -663,7 +678,7 @@ function preparedCard(t) {
 let holeDays = { ...VegaHuller.DAYS, ...load('vega_hul_dage', {}) };
 let later = load('vega_hul_senere', {}); // udsat til en anden dag på denne enhed
 const holes = () => VegaHuller.find(activities, activityStories, dayFrom(0), holeDays).filter(h => !(later[h.key] > dayFrom(0))).slice(0, VegaHuller.MAX);
-const dueAsk = () => asked.find(f => f.next_reminder <= dayFrom(0) && !(later[f.id] > dayFrom(0)));
+const dueAsk = () => asked.find(f => f.stories && f.next_reminder <= dayFrom(0) && !(later[f.id] > dayFrom(0)));
 function wait(key) {
   later = Object.fromEntries(Object.entries({ ...later, [key]: dayFrom(1) }).filter(([, day]) => day > dayFrom(0)));
   store('vega_hul_senere', later); lastAnswer = null;
@@ -699,12 +714,13 @@ function holeWhen({ activity: a, phase }) {
   const near = phase === 'efter' ? `sluttede for ${days(since)} siden` : n > 1 ? `om ${days(n)}` : n === 1 ? 'i morgen' : n === 0 ? 'i dag' : 'i gang nu';
   return `${dateText(a.start_date)}${a.end_date > a.start_date ? ` til ${dateText(a.end_date)}` : ''}, ${near}`;
 }
-function holeCard(h, all) {
+function holeCard(h, all, quote) {
   const t = VegaHuller.texts(h);
   return el('article', { class: 'card' },
     el('div', { class: 'meta' }, el('span', {}, { 'før': 'Før', under: 'Under', efter: 'Efter' }[h.phase]), all.length > 1 && el('span', {}, `1 af ${all.length}`)),
     el('h2', {}, VegaHuller.name(h.activity)), el('p', { class: 'date' }, holeWhen(h)),
     !h.activity.confirmed && el('p', { class: 'label' }, 'Datoen er ikke bekræftet.'),
+    quote && el('blockquote', {}, quote),
     el('div', { class: 'buttons' },
       t.invitation ? button('Lagt op', () => settle(h, 'udgivet', 'Noteret. Invitationen er lagt op.'), true) : button('Planlæg', () => settle(h, 'planlagt', 'Noteret som planlagt.'), true),
       !h.story && button('Spørg en kollega', () => { asking = { hole: h, person: h.activity.contact || '' }; }),
@@ -725,7 +741,7 @@ function askCard() {
     const who = person.value.trim();
     if (!who) throw { shown: 'Skriv, hvem du har spurgt.' };
     const next_reminder = VegaHuller.workdays(dayFrom(0), 3);
-    if (f) await patch(`followups?id=eq.${f.id}`, { person: who, sent_on: dayFrom(0), next_reminder });
+    if (f) { await patch(`followups?id=eq.${f.id}`, { person: who, sent_on: dayFrom(0), next_reminder }); wait(f.id); }
     else {
       const story = await answerHole(h, 'venter', { contact: who });
       try { await rest('followups', { method: 'POST', body: { person: who, text: text.value.trim(), next_reminder, story_id: story } }); }
@@ -744,24 +760,152 @@ function askCard() {
     })),
     el('div', { class: 'buttons' }, button('Sendt', sent, true), button('Tilbage', () => { asking = null; })));
 }
-function answerCard(f) {
-  const invitation = f.stories.phase === 'før';
+// Et svar på en invitation betyder, at den er kommet. Så mangler den kun at blive lagt op
+async function answered(f) {
+  if (f.stories) await patch(`stories?id=eq.${f.stories.id}`, { state: 'klar' });
+  else await rest(`vega_task_meta?task_id=eq.${f.task_id}`, { method: 'PATCH', body: { waiting_on: null, waiting_since: null } });
+  if (f.sent_on) await patch(`followups?id=eq.${f.id}`, { answered: true });
+}
+function answerCard(f, quote) {
+  const invitation = f.stories?.phase === 'før', since = f.sent_on || f.since;
   return el('article', { class: 'card' },
-    el('h2', {}, f.stories.title), el('p', { class: 'label' }, `Du spurgte ${dateText(f.sent_on)}.`),
+    el('h2', {}, f.stories?.title || f.title), since && el('p', { class: 'label' }, `${f.stories ? 'Du spurgte' : 'Den har ventet siden'} ${dateText(since)}.`),
+    quote && el('blockquote', {}, quote),
     f.text && el('details', {}, el('summary', {}, 'Det spurgte du om'), el('blockquote', {}, f.text)),
     el('div', { class: 'buttons' },
       button('Ja', async () => {
-        await patch(`stories?id=eq.${f.stories.id}`, { state: 'klar' });
-        await patch(`followups?id=eq.${f.id}`, { answered: true });
-        await refresh(); flash = invitation ? 'Godt.' : 'Godt. Historien er klar.';
+        await answered(f);
+        await refresh(); flash = !f.stories ? 'Godt. Opgaven venter ikke længere.' : invitation ? 'Godt.' : 'Godt. Historien er klar.';
       }, true),
-      button('Spørg igen', () => { asking = { followup: f, person: f.person }; }),
-      button('Ikke relevant', async () => {
+      f.stories && button('Spørg igen', () => { asking = { followup: f, person: f.person }; }),
+      f.stories && button('Ikke relevant', async () => {
         await patch(`stories?id=eq.${f.stories.id}`, { state: 'droppet' });
         await patch(`followups?id=eq.${f.id}`, { answered: true });
         await refresh(); flash = 'Den kommer ikke igen.';
       })),
     el('div', { class: 'links' }, link('Spørg mig i morgen', () => wait(f.id))));
+}
+
+// ── Mandagsmødet og ugen ──
+const taskOf = f => tasks.find(t => String(t.id) === String(f.task_id) && !t.done);
+// Både spørgsmål til kolleger og alle åbne opgaver, der venter på nogen. Nogle af dem har ingen række i followups
+const openAsks = () => [...asked, ...waitingRows.filter(m => !asked.some(f => String(f.task_id) === String(m.task_id)))
+  .map(m => ({ id: 'opgave:' + m.task_id, task_id: m.task_id, person: m.waiting_on, since: m.waiting_since }))].filter(f => f.stories || taskOf(f)).map(f => ({ ...f, title: f.stories?.title || taskOf(f).title, due: f.stories?.event_date || f.next_reminder || taskOf(f).deadline || f.since || '9999' }));
+const allHoles = () => VegaHuller.find(activities, activityStories, dayFrom(0), holeDays);
+const agenda = () => VegaHuller.agenda(allHoles(), openAsks(), openStories, dayFrom(0));
+const closeAgenda = () => { agendaAt = null; store('vega_moede_lukket', dayFrom(0)); };
+// Overskredne opgaver og opgaver uden frist. Har en opgave åbne delopgaver med frist, sætter Nooty selv
+// opgavens frist efter dem, så der vises delopgaverne i stedet. Indbakken i Nooty (uden type) er ikke planlagt endnu
+function undated() {
+  const open = tasks.filter(t => t.title && !t.done), led = new Set(open.filter(t => t.parentId && t.deadline).map(t => String(t.parentId)));
+  const own = open.filter(t => t.parentId || !led.has(String(t.id)));
+  return { late: own.filter(t => t.deadline && t.deadline < dayFrom(0)).sort((a, b) => a.deadline.localeCompare(b.deadline)),
+    none: own.filter(t => !t.deadline && !t.parentId && t.type).sort((a, b) => a.title.localeCompare(b.title, 'da')) };
+}
+const hasUndated = () => { const u = undated(); return u.late.length + u.none.length > 0; };
+const fullTitle = t => { const parent = t.parentId && tasks.find(x => String(x.id) === String(t.parentId)); return t.title + (parent ? ` (${parent.title})` : ''); };
+const LATE = 'Fristen er overskredet', NONE = 'Uden frist';
+function datesCard({ late, none }) {
+  const row = t => {
+    const id = 'dato-' + t.id;
+    return el('div', { class: 'due' }, el('label', { for: id }, fullTitle(t), t.deadline && el('span', { class: 'label' }, 'Frist ' + dateText(t.deadline))),
+      el('input', { type: 'date', class: 'field', id, min: dayFrom(0), value: newDates[t.id] || '', oninput: e => { newDates[t.id] = e.target.value; } }));
+  };
+  const save = async () => {
+    const chosen = [...late, ...none].filter(t => newDates[t.id]);
+    if (!chosen.length) throw { shown: 'Vælg en ny frist til mindst én opgave.' };
+    const early = chosen.find(t => newDates[t.id] < dayFrom(0) || newDates[t.id] > dayFrom(3660));
+    if (early) throw { shown: `Tjek datoen for "${early.title}".` };
+    const failed = [];
+    for (const t of chosen) {
+      try {
+        await rest('rpc/vega_do', { method: 'POST', body: { p_request: uuid(), p_action: 'frist', p: { task_id: String(t.id), deadline: newDates[t.id], reply: { title: t.title, message: 'Fristen er sat.', deadline: newDates[t.id] } } } });
+        delete newDates[t.id];
+      } catch (e) { if (!e.status) { await refresh(); throw e; } failed.push(t.title); }
+    }
+    await refresh();
+    if (receipt) seen(); // de er allerede kvitteret for her
+    flash = failed.length ? `Disse kunne ikke gemmes, så ret dem i Nooty: ${failed.join(', ')}.` : 'Fristerne er gemt.';
+  };
+  return el('article', { class: 'card week' },
+    late.length > 0 && [el('h3', {}, LATE), late.map(row)], none.length > 0 && [el('h3', {}, NONE), none.map(row)],
+    el('div', { class: 'buttons stay' }, button('Gem frister', save, true), button('Luk', () => { newDates = {}; closeAgenda(); })));
+}
+function agendaCard(list, at) {
+  const item = list[at], s = item.ref;
+  const settled = fn => async () => { await fn(); agendaAt = at; await refresh(); flash = 'Noteret.'; };
+  const got = { punkt: () => answerHole(s, 'klar').then(() => { lastAnswer = null; }), svar: () => answered(s), historie: () => patch(`stories?id=eq.${s.id}`, { missing: [] }) }[item.kind];
+  const publish = item.kind === 'historie' && !s.missing?.length;
+  return el('article', { class: 'card' },
+    el('div', { class: 'meta' }, el('span', {}, 'Til mødet'), el('span', {}, `${at + 1} af ${list.length}`)),
+    el('h2', {}, item.title), item.date && el('p', { class: 'date' }, dateText(item.date)), el('p', { class: 'ask' }, item.question),
+    el('div', { class: 'buttons' },
+      publish ? [button('Ja', settled(() => patch(`stories?id=eq.${s.id}`, { may_publish: 'ja' }))), button('Ikke endnu', settled(() => patch(`stories?id=eq.${s.id}`, { may_publish: 'nej' })))]
+        : button('Fået svar', settled(got)),
+      at + 1 < list.length ? button('Næste', () => { agendaAt = at + 1; }, true) : hasUndated() ? button('Næste', () => { agendaAt = 'frister'; }, true) : button('Luk', closeAgenda, true)),
+    el('div', { class: 'links' }, link('Vis samlet', () => { agendaAt = 'alle'; }), at > 0 && link('Forrige', () => { agendaAt = at - 1; }), (at + 1 < list.length || hasUndated()) && link('Luk', closeAgenda)));
+}
+function agendaList(list) {
+  const { late, none } = undated();
+  const parts = [[LATE, late.map(t => `${fullTitle(t)}, frist ${dateText(t.deadline)}`)], [NONE, none.map(fullTitle)]].filter(([, rows]) => rows.length);
+  const text = [list.map((x, i) => `${i + 1}. ${x.title}${x.date ? ` (${dateText(x.date)})` : ''}: ${x.question}`).join('\n'),
+    ...parts.map(([label, rows]) => `${label}\n${rows.map(x => '- ' + x).join('\n')}`)].filter(Boolean).join('\n\n');
+  return el('article', { class: 'card week' },
+    el('ol', {}, list.map(x => el('li', {}, el('strong', {}, x.title), el('br'), x.question))),
+    parts.map(([label, rows]) => [el('h3', {}, label), el('ul', {}, rows.map(x => el('li', {}, x)))]),
+    el('div', { class: 'buttons' }, list.length > 0 && button('Én ad gangen', () => { agendaAt = 0; }), parts.length > 0 && button('Sæt frister', () => { agendaAt = 'frister'; }), button('Luk', closeAgenda, true)),
+    el('div', { class: 'links' }, link('Kopiér', async () => {
+      try { await navigator.clipboard.writeText(text); } catch (e) { throw { shown: 'Jeg kunne ikke kopiere. Markér teksten i stedet.' }; }
+      flash = 'Kopieret.';
+    })));
+}
+async function showWeek() {
+  await refresh();
+  if (offline) return;
+  const w = VegaHuller.week(dayFrom(0)), inWeek = d => d >= w.from && d <= w.to;
+  const [acts, ready] = await Promise.all([
+    rest(`activities?end_date=gte.${w.from}&start_date=lte.${w.to}&order=start_date`),
+    rest(`stories?select=id,title,state&state=in.(klar,planlagt)&event_date=gte.${w.from}&event_date=lte.${w.to}&order=event_date`),
+  ]);
+  weekView = { w, acts, ready, ...undated(), asks: openAsks(), holes: allHoles().filter(h => inWeek(h.due) || (h.activity.start_date <= w.to && h.activity.end_date >= w.from)).slice(0, VegaHuller.MAX) };
+}
+function weekCard({ acts, ready, asks, holes, late, none }) {
+  const part = (label, rows) => [el('h3', {}, label), rows.length ? el('ul', {}, rows.map(r => el('li', {}, r))) : el('p', { class: 'label' }, 'Ikke noget.')];
+  return el('article', { class: 'card week' },
+    part('Det sker', acts.map(a => `${dateText(a.start_date)}: ${VegaHuller.name(a)}`)),
+    part('Klar', ready.map(s => s.title + (s.state === 'planlagt' ? ' (planlagt)' : ''))),
+    part('Venter på', asks.map(f => `${f.person}: ${f.title}`)),
+    part('Mangler noget', holes.map(h => `${VegaHuller.name(h.activity)}: ${VegaHuller.texts(h).ask}`)),
+    part(LATE, late.map(t => `${fullTitle(t)}, frist ${dateText(t.deadline)}`)), part(NONE, none.map(fullTitle)),
+    el('div', { class: 'buttons' }, holes.length > 0 && button('Vis punkterne', async () => { weekView = null; await runSearch('punkter'); }), late.length + none.length > 0 && button('Sæt frister', () => { weekView = null; agendaAt = 'frister'; }), button('Luk', () => { weekView = null; }, true)));
+}
+// Nævnes et åbent punkt i dagens mødenoter, spørger Vega, om det er på plads
+function mentioned() {
+  if (!meeting?.raw_text || new Date(meeting.created_at).toDateString() !== new Date().toDateString()) return null;
+  const today = dayFrom(0), old = f => f.created_at ? Date.parse(f.created_at) < Date.parse(meeting.created_at) : (f.since || '') < today;
+  for (const f of openAsks()) {
+    if (!old(f) || later[f.id] > today) continue;
+    const a = activities.find(x => x.id === f.stories?.activity_id), quote = a ? VegaHuller.mention(meeting.raw_text, VegaHuller.words(a)) : '';
+    if (quote || VegaHuller.mention(meeting.raw_text, [f.person])) return { ask: f, quote };
+  }
+  for (const h of allHoles()) {
+    const quote = !(later[h.key] > today) && VegaHuller.mention(meeting.raw_text, VegaHuller.words(h.activity));
+    if (quote) return { hole: h, quote };
+  }
+  return null;
+}
+
+// Det, Vega selv kan svare på uden at spørge Gemini
+const ASK_WEEK = /^\s*(?:hvordan ser (?:min |vores )?uge(?:n)? ud|vis (?:mig )?(?:min )?uge(?:n)?)\s*[?.!]*\s*$/i;
+const ASK_AGENDA = /^\s*(?:vis (?:mig )?(?:spørgelisten|(?:listen til )?(?:mandags)?mødet)|hvad skal jeg spørge om(?: på (?:mandags)?mødet)?)\s*[?.!]*\s*$/i;
+const ASK_DATES = /^\s*vis (?:mig )?(?:mine |alle )?(?:overskredne(?: (?:opgaver|frister|deadlines))?|opgaver uden (?:frist|deadline)(?:er|s)?)\s*[?.!]*\s*$/i;
+function localAnswer(text) {
+  const ask = text.match(ASK);
+  if (ask) return () => runSearch(ask[1], ask[2]);
+  if (ASK_WEEK.test(text)) return showWeek;
+  if (ASK_AGENDA.test(text)) return async () => { await refresh(); agendaAt = agenda().length ? 0 : hasUndated() ? 'frister' : null; if (agendaAt === null) flash = 'Der er ikke noget til mødet lige nu.'; };
+  if (ASK_DATES.test(text)) return async () => { await refresh(); if (hasUndated()) agendaAt = 'frister'; else flash = 'Alle opgaver har en frist, der ikke er overskredet.'; };
+  return null;
 }
 
 // ── Slet en opgave. Sker først efter et ja, og på samme måde som i Nooty ──
@@ -855,6 +999,8 @@ function choose() {
 
   if (deleting) return { key: ['x', deleting.task.id], message: 'Er du sikker?', card: () => deleteCard(deleting) };
   if (asking) return { key: ['ha', asking.hole?.key || asking.followup.id], message: asking.hole ? 'Ret kladden, og send den selv.' : 'En venlig påmindelse. Send den selv.', card: askCard };
+  if (weekView) return { key: ['u', weekView.w.from], message: weekView.w.next ? 'Sådan ser næste uge ud' : 'Sådan ser ugen ud', card: () => weekCard(weekView) };
+  if (agendaAt !== null) { const v = chooseAgenda(); if (v) return v; agendaAt = null; }
   if (holesFirst) { const v = chooseHole(); if (v) return v; holesFirst = false; }
 
   const shown = receipt && receipt.reply.intent !== 'færdig' && receipt.id !== load('vega_seen', '') && Date.now() - Date.parse(receipt.created_at) < RECEIPT_MS;
@@ -883,6 +1029,8 @@ function choose() {
   if (lastCue && cues.some(c => c.id === lastCue)) return { key: ['c', lastCue], message: 'Gemt.', card: () => el('div', { class: 'links' },
     Object.keys(KIND_NAMES).map(k => link(`Det er en ${k}`, () => retry(lastCue, k)))) };
 
+  if (VegaHuller.isMeetingTime(new Date(), dayFrom(0)) && !mentioned() && load('vega_moede_lukket', '') !== dayFrom(0)) { const v = chooseAgenda(); if (v) return v; }
+
   const cue = cues.find(c => (meeting && meeting.created_at > c.created_at) || Date.now() - Date.parse(c.created_at) > CUE_WAIT_MS);
   if (cue) return { key: ['q', cue.id], message: `Du skrev "${cue.raw_text}" kl. ${clock(cue.created_at)}. Hvad var tanken?`, card: () => cueCard(cue) };
 
@@ -899,7 +1047,22 @@ function choose() {
     el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next.title); }, true)),
     el('div', { class: 'links' }, deleteLink(next))) };
 }
+function chooseAgenda() {
+  const list = agenda();
+  if (agendaAt === 'frister' || (!list.length && agendaAt !== 'alle')) {
+    const u = undated();
+    return u.late.length + u.none.length ? { key: ['mt', [...u.late, ...u.none].map(t => [t.id, t.deadline])], message: 'Hvornår skal de være færdige?', card: () => datesCard(u) } : null;
+  }
+  if (!list.length && !hasUndated()) return null;
+  const message = `Til mandagsmødet ${VegaHuller.MEETING.start}`;
+  if (agendaAt === 'alle') return { key: ['ma', list.map(x => x.key)], message, card: () => agendaList(list) };
+  const at = Math.min(agendaAt || 0, list.length - 1);
+  return { key: ['m', at, list.length, list[at].key, list[at].question], message, card: () => agendaCard(list, at) };
+}
 function chooseHole() {
+  const m = mentioned();
+  if (m?.ask) return { key: ['mf', m.ask.id], message: `Fik du svar fra ${m.ask.person} på mødet?`, card: () => answerCard(m.ask, m.quote) };
+  if (m) return { key: ['mh', m.hole.key, !!m.hole.story], message: 'I talte vist om det her på mødet. Er det på plads?', card: () => holeCard(m.hole, [m.hole], m.quote) };
   const f = dueAsk();
   if (f) return { key: ['hf', f.id, f.next_reminder], message: `Har du fået svar fra ${f.person}?`, card: () => answerCard(f) };
   const all = holes(), h = all[0];
@@ -941,7 +1104,7 @@ function drawCompose() {
   $('send').setAttribute('aria-label', speaking ? 'Stop og send' : typing ? 'Gem' : 'Tal til Vega');
 }
 async function startSpeech() {
-  speaking = 'åbner'; flash = ''; search = asking = deleting = null;
+  speaking = 'åbner'; flash = ''; search = asking = deleting = agendaAt = weekView = null;
   $('rec-time').textContent = 'Åbner mikrofonen…'; drawCompose();
   try {
     await VegaTale.start({ onLimit: endSpeech });
@@ -977,9 +1140,9 @@ $('compose').addEventListener('submit', e => {
   const text = $('text').value.trim();
   if (!text) return startSpeech();
   $('text').value = ''; fit(); $('text').focus();
-  flash = ''; search = asking = deleting = null; lastCue = null;
-  const ask = text.match(ASK);
-  if (ask) run(() => runSearch(ask[1], ask[2]));
+  flash = ''; search = asking = deleting = agendaAt = weekView = null; lastCue = null;
+  const local = localAnswer(text);
+  if (local) run(local);
   else if (isCommand(text)) add({ request_id: uuid(), text, command: true });
   else queue(text);
 });

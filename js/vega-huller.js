@@ -13,8 +13,9 @@ const VegaHuller = (() => {
   }
   // Skærtorsdag, langfredag, 2. påskedag, Kristi himmelfart, 2. pinsedag, nytår, jul
   const isHoliday = iso => ['01-01', '12-25', '12-26'].includes(iso.slice(5)) || [-3, -2, 1, 39, 50].includes(between(easter(+iso.slice(0, 4)), iso));
+  const isWorkday = iso => ![0, 6].includes(new Date(time(iso)).getUTCDay()) && !isHoliday(iso);
   function workdays(iso, n) {
-    while (n > 0) { iso = add(iso, 1); if (![0, 6].includes(new Date(time(iso)).getUTCDay()) && !isHoliday(iso)) n--; }
+    while (n > 0) { iso = add(iso, 1); if (isWorkday(iso)) n--; }
     return iso;
   }
 
@@ -93,6 +94,6 @@ const VegaHuller = (() => {
     return (lines.find(l => words.every(w => has(l, w))) || near.find(l => words.every(w => has(l, w))) || '').slice(0, 400);
   }
   const words = a => [a.title.replace(/^(DM|Temadag:)\s+/, ''), (a.place || '').split(',')[0]];
-  return { DAYS, MAX, MEETING, between, workdays, name, find, texts, letter, isMeetingTime, agenda, week, mention, words };
+  return { DAYS, MAX, MEETING, between, workdays, isWorkday, name, find, texts, letter, isMeetingTime, agenda, week, mention, words };
 })();
 if (typeof module !== 'undefined') module.exports = VegaHuller;

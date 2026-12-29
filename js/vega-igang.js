@@ -17,14 +17,40 @@ const VegaIgang = (() => {
   }
   // Opgaver, der kan gøres nu: ikke på vent, ikke parkeret og ikke en hovedopgave med åbne delopgaver.
   // Nærmeste frist først. Opgaver, hvor tiden ikke er kendt, kommer sidst.
-  function pick(tasks, info, waiting, time) {
+  const by = (a, b) => (a.deadline || '9').localeCompare(b.deadline || '9') || String(a.id).localeCompare(String(b.id));
+  const estimate = (info, t) => info.get(String(t.id))?.estimated_minutes;
+  function free(tasks, info, waiting) {
     const parents = new Set(tasks.filter(t => t.parentId && !t.done).map(t => String(t.parentId)));
-    const by = (a, b) => (a.deadline || '9').localeCompare(b.deadline || '9') || String(a.id).localeCompare(String(b.id));
-    const est = t => info.get(String(t.id))?.estimated_minutes;
-    const free = tasks.filter(t => t.title && !t.done && (t.type || t.parentId) && !parents.has(String(t.id)) && !waiting.has(String(t.id))
+    return tasks.filter(t => t.title && !t.done && (t.type || t.parentId) && !parents.has(String(t.id)) && !waiting.has(String(t.id))
       && !(t.parentId && waiting.has(String(t.parentId))) && !info.get(String(t.id))?.parked_at && !(t.parentId && info.get(String(t.parentId))?.parked_at));
-    return [...free.filter(t => est(t) && est(t) <= time).sort(by), ...free.filter(t => !est(t)).sort(by)];
   }
-  return { minutes, pick };
+  function pick(tasks, info, waiting, time) {
+    const all = free(tasks, info, waiting), est = t => estimate(info, t);
+    return [...all.filter(t => est(t) && est(t) <= time).sort(by), ...all.filter(t => !est(t)).sort(by)];
+  }
+
+  // ── Opsamlinger på hverdage. Tider i minutter efter midnat ──
+  const TIMES = { morgen: [8 * 60, 12 * 60], eftermiddag: [15 * 60 + 15, 18 * 60] };
+  const SMALL = 15; // højst så mange minutter tager en hurtig opgave
+  function dayPart(now) {
+    const m = now.getHours() * 60 + now.getMinutes();
+    return Object.keys(TIMES).find(k => m >= TIMES[k][0] && m < TIMES[k][1]) || null;
+  }
+  // Dagens frister først, så de overskredne og så de næste. De hurtige er dem, der ikke allerede er blandt de tre
+  function morning(tasks, info, waiting, today) {
+    const all = free(tasks, info, waiting), rank = t => t.deadline === today ? 0 : t.deadline && t.deadline < today ? 1 : 2;
+    const sorted = all.sort((a, b) => rank(a) - rank(b) || by(a, b)), top = sorted.slice(0, 3), rest = sorted.slice(3);
+    const quick = rest.filter(t => estimate(info, t) && estimate(info, t) <= SMALL).slice(0, 3);
+    return { top, quick, later: rest.filter(t => !quick.includes(t)) };
+  }
+  // Lukkes en opgave, lukkes dens delopgaver også, så de nævnes ikke hver for sig
+  function afternoon(tasks, info, waiting, today, tomorrow) {
+    const closed = t => t.done && t.doneAt && new Date(t.doneAt).toDateString() === new Date(today + 'T12:00:00').toDateString();
+    const done = tasks.filter(t => t.title && closed(t)), ids = new Set(done.map(t => String(t.id)));
+    const parents = new Set(tasks.filter(t => t.parentId && !t.done).map(t => String(t.parentId)));
+    const move = tasks.filter(t => t.title && !t.done && t.deadline === today && !parents.has(String(t.id)) && !info.get(String(t.id))?.parked_at);
+    return { done: done.filter(t => !ids.has(String(t.parentId))), move, next: morning(tasks, info, waiting, tomorrow).top[0] || null };
+  }
+  return { minutes, pick, dayPart, morning, afternoon };
 })();
 if (typeof module !== 'undefined') module.exports = VegaIgang;

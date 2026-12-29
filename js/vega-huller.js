@@ -19,6 +19,7 @@ const VegaHuller = (() => {
   }
 
   const isPaper = a => /^URO\b/.test(a.title);
+  const isCatalog = a => /^(Temadag|Ledernetværk)/.test(a.title); // står i kataloget og får ingen invitation
   const isContest = a => /^(DM|Backgammon|Fodbold|Fiskekonkurrence|Mulig finale)/.test(a.title);
   const name = a => a.title + (a.place ? `, ${a.place}` : '') + (a.round ? ` (${a.round}. runde)` : '');
 
@@ -29,7 +30,7 @@ const VegaHuller = (() => {
       const toStart = between(today, a.start_date), sinceEnd = between(a.end_date, today);
       const check = (phase, open, due) => {
         const story = stories.find(s => s.activity_id === a.id && s.phase === phase);
-        const received = phase === 'før' && !isPaper(a) && story?.state === 'klar';
+        const received = phase === 'før' && !isPaper(a) && !isCatalog(a) && story?.state === 'klar';
         if (open && (!story || received)) holes.push({ key: `${a.id}:${phase}`, activity: a, phase, story: received ? story : null, due });
       };
       check('før', toStart > 0 && toStart <= days.before, a.start_date);
@@ -43,6 +44,8 @@ const VegaHuller = (() => {
   function texts({ activity: a, phase, story }) {
     if (phase === 'før' && isPaper(a)) return { ask: 'Er omtalen af det nye nummer på plads?', what: 'omtale',
       questions: ['Holder udgivelsesdatoen?', 'Hvad er den vigtigste historie i nummeret?', 'Må jeg få et billede af forsiden?'] };
+    if (phase === 'før' && isCatalog(a)) return { ask: 'Er der styr på det?', what: 'forberedelse', done: 'Ja',
+      questions: ['Er alt på plads til dagen?', 'Er der noget, jeg skal lave eller lægge op?'] };
     if (phase === 'før') return { ask: story ? 'Invitationen er kommet. Er den lagt op?' : 'Er invitationen lagt op?', what: 'invitation', invitation: true,
       questions: ['Hvornår er invitationen klar?', 'Vil du sende den til mig, så jeg kan lægge den op?'] };
     if (phase === 'under') return { ask: 'Hvem dækker, og hvem tager billeder?', what: 'dækning og billeder',
@@ -60,6 +63,7 @@ const VegaHuller = (() => {
   const MEETING = { day: 1, from: 7, to: 12, start: 'kl. 10' }; // listen er klar fra kl. 7 og vises til kl. 12
   const isMeetingTime = (now, iso) => now.getDay() === MEETING.day && now.getHours() >= MEETING.from && now.getHours() < MEETING.to && !isHoliday(iso);
   function holeQuestion({ activity: a, phase }) {
+    if (phase === 'før' && isCatalog(a)) return 'Er der styr på det?';
     if (phase === 'før') return isPaper(a) ? 'Hvad er den vigtigste historie i det nye nummer?' : 'Hvornår kommer invitationen?';
     if (phase === 'under') return 'Hvem dækker, og hvem tager billeder?';
     return isContest(a) ? 'Hvem vandt, og hvem har billeder?' : 'Hvordan gik det, og hvem har billeder?';

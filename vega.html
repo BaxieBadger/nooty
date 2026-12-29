@@ -722,7 +722,7 @@ function holeCard(h, all, quote) {
     !h.activity.confirmed && el('p', { class: 'label' }, 'Datoen er ikke bekræftet.'),
     quote && el('blockquote', {}, quote),
     el('div', { class: 'buttons' },
-      t.invitation ? button('Lagt op', () => settle(h, 'udgivet', 'Noteret. Invitationen er lagt op.'), true) : button('Planlæg', () => settle(h, 'planlagt', 'Noteret som planlagt.'), true),
+      t.invitation ? button('Lagt op', () => settle(h, 'udgivet', 'Noteret. Invitationen er lagt op.'), true) : button(t.done || 'Planlæg', () => settle(h, 'planlagt', t.done ? 'Godt. Så er der styr på det.' : 'Noteret som planlagt.'), true),
       !h.story && button('Spørg en kollega', () => { asking = { hole: h, person: h.activity.contact || '' }; }),
       button('Ikke relevant', () => settle(h, 'droppet', 'Den kommer ikke igen.'))),
     el('div', { class: 'links' }, link('Spørg mig i morgen', () => wait(h.key)), lastAnswer && link('Fortryd forrige', undoAnswer)));

@@ -60,6 +60,9 @@
   .field { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:rgba(0,0,0,.18); color-scheme:dark; }
   .field option { color:#201e1d; background:#fff; }
   textarea.field { resize:none; }
+  .prep { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+  .pick { display:flex; align-items:center; gap:10px; min-height:40px; margin:0; font-size:16px; color:var(--text); }
+  .pick input { flex:none; width:22px; height:22px; accent-color:var(--gold); }
 
   #compose { display:flex; gap:10px; align-items:flex-end; padding-top:12px; }
   #text { flex:1; min-height:56px; max-height:34dvh; border-radius:16px; }
@@ -116,6 +119,9 @@
         <div><label for="set-pause">Pause, min.</label><input class="field" id="set-pause" type="number" min="1" max="180"></div>
         <div><label for="set-lang">Lang pause</label><input class="field" id="set-lang" type="number" min="1" max="180"></div>
       </div>
+      <label for="style">Dine egne tekster (3-5 stykker), så Vegas udkast lyder som dig. Undgå personoplysninger.</label>
+      <textarea class="field" id="style" rows="5" maxlength="12000"></textarea>
+      <div class="links"><button class="link" id="style-save" type="button">Gem teksterne</button><span class="label" id="style-note" role="status" style="align-self:center"></span></div>
       <div data-nooty-login></div>
     </details>
   </div></section>
@@ -123,8 +129,10 @@
 
 <script src="js/nooty-login.js"></script>
 <script src="js/vega-tale.js"></script>
+<script src="js/vega-klar.js" data-kun-kald></script>
 <script>
-// Vega: indbakke, godkendelse, stikord, idébank og Pomodoro (trin 1), tale og kommandoer (trin 2).
+// Vega: indbakke, godkendelse, stikord, idébank og Pomodoro (trin 1), tale og kommandoer (trin 2),
+// og Vegas forslag til nye opgaver (trin 4). De laves af vega-prepare og ligger i vega_task_meta.
 // Lange tekster sorteres af funktionen vega-inbox, og "Behold" gemmes af databasefunktionen vega_accept.
 // Tale og korte kommandoer forstås af vega-command. Alt, der kan fortrydes, udføres af vega_do.
 const $ = id => document.getElementById(id);
@@ -200,7 +208,7 @@ async function patch(path, body) {
 }
 
 // ── Tilstand ──
-let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], receipt = null, meeting = null;
+let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), ready = [], prep = new Map(), receipt = null, meeting = null;
 let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
 
 // Make gemmer nogle opgaver som tekst, og teksten kan have fejl. Samme rettelser som
@@ -219,11 +227,12 @@ function readTask(row) {
 
 async function refresh() {
   try {
-    const [open, cueRows, projects, meta, replies] = await Promise.all([
+    const [open, cueRows, projects, meta, prepared, replies] = await Promise.all([
       rest('vega_captures?select=id,source,state,error,created_at,last_attempt&state=in.(ny,behandles,klar,fejlet)&source=neq.stikord&order=created_at'),
       rest('vega_captures?select=id,raw_text,created_at&source=eq.stikord&state=eq.ny&order=created_at'),
       rest('projects?select=id,data&order=id.desc&limit=2000'),
       rest('vega_task_meta?select=task_id,waiting_on,ready&or=(waiting_on.not.is.null,ready.not.is.null)'),
+      rest('vega_task_meta?select=task_id,ai_state,ai_at,estimated_minutes,focus_type,next_step,key_points,draft_kind,first_draft,suggested_subtasks,prep_seen&ai_state=not.is.null&order=ai_at.desc.nullslast&limit=150'),
       rest('vega_captures?select=id,reply,created_at&reply=not.is.null&order=created_at.desc&limit=1'),
     ]);
     const sorted = open.filter(c => c.state === 'klar').map(c => c.id);
@@ -232,6 +241,7 @@ async function refresh() {
     captures = open; proposals = found; cues = cueRows; meeting = latest[0] || null;
     tasks = projects.map(readTask).filter(Boolean);
     waiting = new Set(meta.filter(m => m.waiting_on).map(m => String(m.task_id)));
+    prep = new Map(prepared.map(m => [String(m.task_id), m]));
     ready = meta.filter(m => m.ready).map(m => ({ ...m.ready, task: tasks.find(t => t.id === m.task_id && !t.done) })).filter(r => r.task);
     receipt = replies[0] || null;
     loaded = true; offline = false;
@@ -346,6 +356,7 @@ async function flush() {
   }
   sending = false;
   await refresh();
+  prepareNew(); // en ny opgave skal også gøres klar
 }
 let lastCue = null, sendError = '';
 
@@ -557,9 +568,77 @@ function readyCard({ task, email }) {
       button('Ikke endnu', () => act('ikke_færdig', { task_id: String(task.id), reply: { title: task.title, message: 'Den er stadig åben.' } }))));
 }
 
-// ── "Vis mine ideer om sommer" ──
-const ASK = /^\s*(?:vis|find)\s+(?:mig\s+)?(?:mine\s+|alle\s+)?(id[eé]er(?:ne)?|historier(?:ne)?)(?:\s+(?:om|med|til|fra)\s+(.+?))?\s*[?.!]*\s*$/i;
+// ── Vegas forslag til en opgave ──
+const PREP_WAIT_MS = 3 * 60000;   // så længe ventes der på, at et forslag bliver færdigt
+const isPreparing = m => m?.ai_state === 'pending' && Date.now() - Date.parse(m.ai_at) < PREP_WAIT_MS;
+const prepKey = t => { const m = prep.get(String(t.id)); return m && [m.ai_state, m.ai_at, m.suggested_subtasks, isPreparing(m)]; };
+const DRAFTS = { mail: 'Udkast til en mail', opslag: 'Udkast til et opslag', artikel: 'Udkast til en artikel', disposition: 'Forslag til disposition' };
+async function prepareNew() { if (await VegaKlar.ask()) await refresh(); }
+const prepareTask = t => api('/functions/v1/vega-prepare', { method: 'POST', body: { task_id: t.id } }).then(refresh);
+
+function draftBlock(t, m) {
+  if (!m.first_draft) return null;
+  // Tal i udkastet, som ikke står i opgaven, kan være opdigtet
+  const known = `${t.title} ${t.desc || ''} ${t.deadline}`.match(/\d+/g)?.map(Number) || [];
+  const odd = [...new Set((m.first_draft.replace(/^\s*\d+[.)]\s/gm, '').match(/\d+/g) || []).filter(n => !known.includes(+n)))];
+  return el('details', {}, el('summary', {}, DRAFTS[m.draft_kind] || 'Udkast'), el('blockquote', {}, m.first_draft),
+    odd.length > 0 && el('p', { class: 'ask' }, `Tjek tallene. Opgaven nævner ikke ${odd.slice(0, 5).join(', ')}.`),
+    el('div', { class: 'links' },
+      m.draft_kind === 'mail' && el('a', { class: 'link', href: `mailto:?subject=${encodeURIComponent(t.title)}&body=${encodeURIComponent(m.first_draft.replace(/\n/g, '\r\n'))}` }, 'Åbn i mail'),
+      link('Kopiér', async () => {
+        try { await navigator.clipboard.writeText(m.first_draft); } catch (e) { throw { shown: 'Jeg kunne ikke kopiere. Markér teksten i stedet.' }; }
+        flash = 'Kopieret.';
+      })));
+}
+function subtaskBlock(t, m) {
+  if (!m.suggested_subtasks?.length || tasks.some(k => String(k.parentId) === String(t.id))) return null;
+  const boxes = m.suggested_subtasks.map(title => el('input', { type: 'checkbox', checked: true, value: title }));
+  return el('details', { open: true }, el('summary', {}, 'Forslag til delopgaver'),
+    boxes.map(b => el('label', { class: 'pick' }, b, b.value)),
+    el('div', { class: 'links' }, link('Opret delopgaverne', async () => {
+      const titles = boxes.filter(b => b.checked).map(b => b.value);
+      if (!titles.length) throw { shown: 'Sæt kryds ved mindst én.' };
+      const type = TASK_TYPES.find(x => x.id === t.type) || TASK_TYPES.at(-1);
+      const kids = nootyTasks({ title: t.title, type: type.id, subtasks: titles }).slice(1).map(k => ({ ...k, parentId: t.id, underkat: t.underkat || type.underkat }));
+      await rest('rpc/vega_prep_subtasks', { method: 'POST', body: { p_request: uuid(), p_task: t.id, p_tasks: kids } });
+      await refresh();
+    })));
+}
+// Alt herfra er Vegas forslag. Brians egne noter vises og ændres ikke
+function prepBlock(t) {
+  const m = prep.get(String(t.id));
+  if (isPreparing(m)) return el('p', { class: 'label' }, 'Jeg er ved at gøre den klar…');
+  if (m?.ai_state !== 'done') return el('div', { class: 'links' }, link('Gør den klar', () => prepareTask(t)));
+  const time = m.estimated_minutes && `Ca. ${m.estimated_minutes < 60 ? m.estimated_minutes + ' min.' : m.estimated_minutes / 60 + (m.estimated_minutes > 60 ? ' timer' : ' time')}`;
+  return el('section', { class: 'prep', 'aria-label': 'Vegas forslag' },
+    el('div', { class: 'meta' }, el('span', {}, 'Vegas forslag'), el('span', {}, [time, { dyb: 'kræver ro', admin: 'kan klares ind imellem' }[m.focus_type]].filter(Boolean).join(', '))),
+    m.next_step && el('p', {}, el('span', { class: 'label' }, 'Næste skridt: '), m.next_step),
+    m.key_points?.length ? [el('span', { class: 'label' }, 'Fra dine noter'), el('ul', {}, m.key_points.map(k => el('li', {}, k)))] : null,
+    subtaskBlock(t, m), draftBlock(t, m),
+    el('div', { class: 'links' }, link('Lav et nyt forslag', () => prepareTask(t))));
+}
+// Små opgaver får kun estimat og næste skridt. De får intet kort, men vises, når opgaven er den næste
+function preparedTask() {
+  return [...prep.values()].filter(m => m.ai_state === 'done' && !m.prep_seen && (m.first_draft || m.suggested_subtasks || m.key_points))
+    .map(m => tasks.find(t => String(t.id) === String(m.task_id) && !t.done)).filter(Boolean).at(-1);
+}
+function preparedCard(t) {
+  const done = () => patch(`vega_task_meta?task_id=eq.${t.id}`, { prep_seen: true }).then(refresh);
+  return el('article', { class: 'card' },
+    el('h2', {}, t.title), t.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(t.deadline)), prepBlock(t),
+    el('div', { class: 'buttons' }, button('OK', done, true), button('Start Pomodoro', async () => { await done(); startFor(t.title); })));
+}
+
+// ── "Vis mine ideer om sommer" og "Vis opgaven om folderen" ──
+const ASK = /^\s*(?:vis|find)\s+(?:mig\s+)?(?:mine\s+|alle\s+)?(id[eé]er(?:ne)?|historier(?:ne)?|opgave(?:n|r|rne)?)(?:\s+(?:om|med|til|fra)\s+(.+?))?\s*[?.!]*\s*$/i;
 async function runSearch(kindWord, about) {
+  if (/^o/i.test(kindWord)) {
+    const terms = (about || '').toLowerCase().split(/\s+/).filter(Boolean).map(t => t.length > 5 ? t.replace(/(erne|ene|en|et|er)$/, '') : t);
+    const hits = tasks.filter(t => t.title && !t.done && terms.every(x => `${t.title} ${t.desc || ''}`.toLowerCase().includes(x)))
+      .sort((a, b) => (a.deadline || '9').localeCompare(b.deadline || '9'));
+    search = { kind: 'opgave', hits, at: 0, about };
+    return;
+  }
   const story = /^h/i.test(kindWord);
   const rows = await rest(story ? 'stories?state=neq.droppet&order=created_at.desc' : 'ideas?state=neq.arkiv&order=created_at.desc');
   const terms = (about || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -569,6 +648,9 @@ async function runSearch(kindWord, about) {
 function searchCard() {
   const r = search.hits[search.at], more = search.at + 1 < search.hits.length;
   const close = () => { search = null; };
+  if (search.kind === 'opgave') return el('article', { class: 'card' },
+    el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)), prepBlock(r),
+    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { search = null; startFor(r.title); }, true), more && button('Næste', () => { search.at++; }), button('Luk', close)));
   return el('article', { class: 'card' },
     el('div', { class: 'meta' }, el('span', {}, 'Gemt ' + dateText(isoDay(new Date(r.created_at))))), el('h2', {}, r.title), facts(r, search.kind),
     search.kind === 'idé' && r.task_id && el('p', { class: 'label' }, 'Den er blevet til en opgave i Nooty.'),
@@ -594,7 +676,7 @@ function choose() {
   if (!loaded) return { key: 'load' + offline, note: offline ? why : '', message: offline ? 'Jeg kan ikke få fat i Nooty lige nu.' : 'Et øjeblik…', card: offline ? () => el('div', { class: 'buttons' }, button('Prøv igen', refresh)) : null };
 
   if (search) return search.hits.length
-    ? { key: ['s', search.at, search.hits[search.at].id, search.hits[search.at].task_id], message: search.about ? `Om ${search.about}` : search.kind === 'idé' ? 'Dine ideer' : 'Dine historier', card: searchCard }
+    ? { key: ['s', search.at, search.hits[search.at].id, search.hits[search.at].task_id, search.kind === 'opgave' && prepKey(search.hits[search.at])], message: search.about ? `Om ${search.about}` : { 'idé': 'Dine ideer', historie: 'Dine historier', opgave: 'Dine opgaver' }[search.kind], card: searchCard }
     : { key: 's0', message: 'Jeg fandt ikke noget.', card: () => el('div', { class: 'buttons' }, button('Luk', () => { search = null; })) };
 
   const shown = receipt && receipt.reply.intent !== 'færdig' && receipt.id !== load('vega_seen', '') && Date.now() - Date.parse(receipt.created_at) < RECEIPT_MS;
@@ -626,10 +708,13 @@ function choose() {
   const cue = cues.find(c => (meeting && meeting.created_at > c.created_at) || Date.now() - Date.parse(c.created_at) > CUE_WAIT_MS);
   if (cue) return { key: ['q', cue.id], message: `Du skrev "${cue.raw_text}" kl. ${clock(cue.created_at)}. Hvad var tanken?`, card: () => cueCard(cue) };
 
+  const done = preparedTask();
+  if (done) return { key: ['k', done.id, prepKey(done)], message: 'Jeg har gjort den her klar.', card: () => preparedCard(done) };
+
   const next = nextTask();
   if (!next) return { key: 'idle', message: 'Hvad har du på hjerte?' };
-  return { key: ['n', next.id, next.title, next.deadline], message: 'Næste', card: () => el('article', { class: 'card' },
-    el('h2', {}, next.title), next.deadline >= dayFrom(0) && el('p', { class: 'date' }, 'Frist ' + dateText(next.deadline)),
+  return { key: ['n', next.id, next.title, next.deadline, prepKey(next)], message: 'Næste', card: () => el('article', { class: 'card' },
+    el('h2', {}, next.title), next.deadline >= dayFrom(0) && el('p', { class: 'date' }, 'Frist ' + dateText(next.deadline)), prepBlock(next),
     el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next.title); }, true))) };
 }
 function nextTask() {
@@ -642,6 +727,7 @@ let pollTimer = null;
 function render() {
   clearTimeout(pollTimer);
   if (!document.hidden && captures.some(c => c.state === 'behandles' && !isStuck(c))) pollTimer = setTimeout(refresh, 2500);
+  else if (!document.hidden && [...prep.values()].some(isPreparing)) pollTimer = setTimeout(refresh, 7000);
   if (busy) return;
   const v = choose(), key = JSON.stringify(v.key);
   $('message').textContent = flash || v.message;
@@ -767,6 +853,24 @@ for (const k of Object.keys(LENGTHS)) {
 }
 setInterval(drawPomo, 500);
 
+// Brians egne tekster ligger i databasen og bruges kun som eksempler på tonen
+let styleLoaded = false;
+$('pomo').querySelector('details').addEventListener('toggle', async e => {
+  if (!e.target.open || styleLoaded) return;
+  $('style').disabled = $('style-save').disabled = true;
+  try {
+    $('style').value = (await rest('vega_prep?select=style'))[0]?.style || '';
+    styleLoaded = true; $('style').disabled = $('style-save').disabled = false; $('style-note').textContent = '';
+  } catch (err) { $('style-note').textContent = 'Kunne ikke hentes. Luk og åbn igen.'; }
+});
+$('style-save').addEventListener('click', async () => {
+  $('style-save').disabled = true;
+  try { await patch('vega_prep?id=is.true', { style: $('style').value.trim() || null }); $('style-note').textContent = 'Gemt.'; }
+  catch (e) { $('style-note').textContent = 'Ikke gemt. Prøv igen.'; }
+  $('style-save').disabled = false;
+});
+$('style').addEventListener('input', () => { $('style-note').textContent = ''; });
+
 // ── Skift mellem de to visninger ──
 function show(pomodoro) {
   $('track').classList.toggle('pomo', pomodoro);
@@ -796,8 +900,8 @@ if (!URL_ || !KEY_) {
 } else {
   NootyLogin.require().then(async () => {
     await refresh();
-    await flush();
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { drawPomo(); flush(); refresh(); } });
+    if (outbox.length) await flush(); else prepareNew();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { drawPomo(); if (outbox.length) flush(); else refresh().then(prepareNew); } });
     window.addEventListener('online', () => { flush(); refresh(); });
     setInterval(() => { if (outbox.length) flush(); }, 30000);
   });

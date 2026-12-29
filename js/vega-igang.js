@@ -51,6 +51,19 @@ const VegaIgang = (() => {
     const move = tasks.filter(t => t.title && !t.done && t.deadline === today && !parents.has(String(t.id)) && !info.get(String(t.id))?.parked_at);
     return { done: done.filter(t => !ids.has(String(t.parentId))), move, next: morning(tasks, info, waiting, tomorrow).top[0] || null };
   }
-  return { minutes, pick, dayPart, morning, afternoon };
+
+  // ── Udskudte opgaver: fristen er rykket mange gange, eller Brian er gået i stå ──
+  // Kun opgaver, han har arbejdet på, kan gå i stå. Ellers ville alle de gamle blive det på samme dag
+  const LIMITS = { times: 3, days: 7 };
+  function deferred(tasks, info, waiting, today, limits = LIMITS) {
+    if ([...info.values()].some(m => m.asked_on === today)) return null; // højst én om dagen
+    const midday = iso => new Date(iso + 'T12:00:00'), latest = midday(today);
+    latest.setDate(latest.getDate() - limits.days + 1); latest.setHours(0);
+    return free(tasks, info, waiting).map(t => {
+      const m = info.get(String(t.id)), times = m?.defer_count || 0, since = m?.last_progress_at || null;
+      return times >= limits.times ? { task: t, times, since } : since && new Date(since) < latest ? { task: t, times: 0, since } : null;
+    }).filter(Boolean).sort((a, b) => b.times - a.times || String(a.since).localeCompare(String(b.since)) || by(a.task, b.task))[0] || null;
+  }
+  return { LIMITS, deferred, minutes, pick, dayPart, morning, afternoon };
 })();
 if (typeof module !== 'undefined') module.exports = VegaIgang;

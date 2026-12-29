@@ -145,6 +145,7 @@
 <script src="js/vega-tale.js"></script>
 <script src="js/vega-klar.js" data-kun-kald></script>
 <script src="js/vega-huller.js"></script>
+<script src="js/vega-igang.js"></script>
 <script>
 // Vega: indbakke, godkendelse, stikord, idébank og Pomodoro (trin 1), tale og kommandoer (trin 2),
 // hul-listen (trin 3, regnes i js/vega-huller.js) og Vegas forslag til nye opgaver (trin 4). De laves af vega-prepare og ligger i vega_task_meta.
@@ -227,6 +228,8 @@ let captures = [], proposals = [], cues = [], tasks = [], waiting = new Set(), w
 let agendaAt = null; // hvor langt Brian er i listen til mandagsmødet, 'alle', 'frister' eller null
 let newDates = {}; // nye frister, der er valgt, men ikke gemt endnu
 let weekView = null; // svaret på "Hvordan ser ugen ud?"
+let quick = null; // "Jeg har 20 minutter": { minutes, skipped }
+let info = new Map(); // tidsestimat og parkering for hver opgave
 let deleting = null; // opgaven, Brian er ved at slette, med dens delopgaver
 let activities = [], activityStories = [], asked = [], openStories = [], asking = null, lastAnswer = null;
 let loaded = false, offline = false, why = '', busy = false, editing = null, search = null, flash = '', shownKey = '';
@@ -247,13 +250,14 @@ function readTask(row) {
 
 async function refresh() {
   try {
-    const [open, cueRows, projects, meta, prepared, replies] = await Promise.all([
+    const [open, cueRows, projects, meta, prepared, replies, known] = await Promise.all([
       rest('vega_captures?select=id,source,state,error,created_at,last_attempt&state=in.(ny,behandles,klar,fejlet)&source=neq.stikord&order=created_at'),
       rest('vega_captures?select=id,raw_text,created_at&source=eq.stikord&state=eq.ny&order=created_at'),
       rest('projects?select=id,data&order=id.desc&limit=2000'),
       rest('vega_task_meta?select=task_id,waiting_on,waiting_since,ready&or=(waiting_on.not.is.null,ready.not.is.null)'),
       rest('vega_task_meta?select=task_id,ai_state,ai_at,estimated_minutes,focus_type,next_step,key_points,draft_kind,first_draft,suggested_subtasks,prep_seen&ai_state=not.is.null&order=ai_at.desc.nullslast&limit=150'),
       rest('vega_captures?select=id,reply,created_at&reply=not.is.null&order=created_at.desc&limit=1'),
+      rest('vega_task_meta?select=task_id,estimated_minutes,parked_at&or=(estimated_minutes.not.is.null,parked_at.not.is.null)'),
     ]);
     const sorted = open.filter(c => c.state === 'klar').map(c => c.id);
     const found = sorted.length ? await rest(`vega_proposals?capture_id=in.(${sorted})&order=position`) : [];
@@ -262,6 +266,7 @@ async function refresh() {
     await refreshHoles();
     captures = open; proposals = found; cues = cueRows; meeting = latest[0] || null;
     tasks = projects.map(readTask).filter(Boolean);
+    info = new Map(known.map(m => [String(m.task_id), m]));
     waitingRows = meta.filter(m => m.waiting_on);
     waiting = new Set(meta.filter(m => m.waiting_on).map(m => String(m.task_id)));
     prep = new Map(prepared.map(m => [String(m.task_id), m]));
@@ -670,7 +675,7 @@ function preparedCard(t) {
   const done = () => patch(`vega_task_meta?task_id=eq.${t.id}`, { prep_seen: true }).then(refresh);
   return el('article', { class: 'card' },
     el('h2', {}, t.title), t.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(t.deadline)), prepBlock(t),
-    el('div', { class: 'buttons' }, button('OK', done, true), button('Start Pomodoro', async () => { await done(); startFor(t.title); })),
+    el('div', { class: 'buttons' }, button('OK', done, true), button('Start Pomodoro', async () => { await done(); startFor(t); })),
     el('div', { class: 'links' }, deleteLink(t)));
 }
 
@@ -786,6 +791,51 @@ function answerCard(f, quote) {
     el('div', { class: 'links' }, link('Spørg mig i morgen', () => wait(f.id))));
 }
 
+// ── Kom i gang: "Jeg har 20 minutter", "Start den" og tilbage til det, Brian var i gang med ──
+const minutesText = n => n < 60 ? `${n} min.` : n === 60 ? '1 time' : `${String(n / 60).replace('.', ',')} timer`;
+async function setMeta(taskId, change) {
+  const rows = await rest(`vega_task_meta?task_id=eq.${taskId}`, { method: 'PATCH', body: change });
+  if (!rows?.length) await rest('vega_task_meta', { method: 'POST', body: { task_id: taskId, ...change } });
+}
+const quickTask = () => VegaIgang.pick(tasks, info, waiting, quick.minutes).find(t => !quick.skipped.includes(t.id));
+const anotherTask = () => { quick.skipped.push(quickTask()?.id); };
+function quickCard(t) {
+  const known = info.get(String(t.id))?.estimated_minutes, parent = t.parentId && tasks.find(x => String(x.id) === String(t.parentId));
+  const choose = n => run(async () => {
+    await setMeta(t.id, { estimated_minutes: n });
+    await refresh();
+    flash = n <= quick.minutes ? 'Noteret. Den passer til tiden.' : 'Noteret. Den tager for lang tid nu, så her er en anden.';
+  });
+  return el('article', { class: 'card' },
+    parent && el('div', { class: 'meta' }, el('span', {}, parent.title)),
+    el('h2', {}, t.title), t.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(t.deadline)),
+    known ? !prep.has(String(t.id)) && el('p', { class: 'label' }, `Ca. ${minutesText(known)}`)
+      : [el('p', { class: 'ask' }, 'Hvor lang tid tager den?'), el('div', { class: 'row' }, [15, 30, 60, 120].map(n => el('button', { type: 'button', class: 'chip', on: () => choose(n) }, minutesText(n))))],
+    prepBlock(t),
+    el('div', { class: 'buttons' }, button('Start den', () => { quick = null; startFor(t); }, true), button('En anden', anotherTask), button('Luk', () => { quick = null; })));
+}
+const pomoTask = () => pomo.task && tasks.find(t => String(t.id) === String(pomo.task) && !t.done);
+function leavePomo() { pomo = { ...pomo, task: null, title: '', ask: false }; store('vega_pomo', pomo); drawPomo(); }
+function focusOn(phase) {
+  if ((pomo.phase === 'fokus') !== (phase === 'fokus')) nextPhase();
+  startPomo(); show(true);
+}
+async function finishTask(t) {
+  await act('afslut', { task_id: String(t.id), reply: { title: t.title, message: 'Godt gået. Den er lukket.' } });
+  if (pomo.end) pomo = { ...pomo, end: null, left: null };
+  leavePomo();
+}
+// asked: fokusperioden er lige slut. Ellers er Brian kommet tilbage efter en afbrydelse
+function resumeCard(t, asked) {
+  const open = tasks.filter(x => String(x.parentId) === String(t.id) && !x.done), step = prep.get(String(t.id))?.next_step;
+  return el('article', { class: 'card' },
+    el('h2', {}, t.title), t.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(t.deadline)),
+    step && el('p', {}, el('span', { class: 'label' }, 'Næste skridt: '), step),
+    open.length ? [el('span', { class: 'label' }, 'Er den færdig, lukkes disse delopgaver også'), el('ul', {}, open.map(x => el('li', {}, x.title)))] : null,
+    el('div', { class: 'buttons' }, button('Fortsæt', () => focusOn('fokus'), true), asked && button('Pause først', () => focusOn('pause')), button('Færdig', () => finishTask(t))),
+    el('div', { class: 'links' }, link('Noget andet', leavePomo)));
+}
+
 // ── Mandagsmødet og ugen ──
 const taskOf = f => tasks.find(t => String(t.id) === String(f.task_id) && !t.done);
 // Både spørgsmål til kolleger og alle åbne opgaver, der venter på nogen. Nogle af dem har ingen række i followups
@@ -899,7 +949,15 @@ function mentioned() {
 const ASK_WEEK = /^\s*(?:hvordan ser (?:min |vores )?uge(?:n)? ud|vis (?:mig )?(?:min )?uge(?:n)?)\s*[?.!]*\s*$/i;
 const ASK_AGENDA = /^\s*(?:vis (?:mig )?(?:spørgelisten|(?:listen til )?(?:mandags)?mødet)|hvad skal jeg spørge om(?: på (?:mandags)?mødet)?)\s*[?.!]*\s*$/i;
 const ASK_DATES = /^\s*vis (?:mig )?(?:mine |alle )?(?:overskredne(?: (?:opgaver|frister|deadlines))?|opgaver uden (?:frist|deadline)(?:er|s)?)\s*[?.!]*\s*$/i;
+const ASK_OTHER = /^\s*(?:(?:vis |giv )?(?:mig )?en anden|næste)\s*[.!?]*\s*$/i;
+const ASK_START = /^\s*(?:start(?: den)?|gå i gang(?: med den)?)\s*[.!?]*\s*$/i;
 function localAnswer(text) {
+  const time = VegaIgang.minutes(text);
+  if (time) return async () => { quick = null; await refresh(); quick = { minutes: time, skipped: [] }; };
+  if (quick && ASK_OTHER.test(text)) return async () => anotherTask();
+  const now = quick ? quickTask() : pomoTask() || nextTask();
+  if (now && ASK_START.test(text)) return async () => { quick = null; startFor(now); };
+  quick = null;
   const ask = text.match(ASK);
   if (ask) return () => runSearch(ask[1], ask[2]);
   if (ASK_WEEK.test(text)) return showWeek;
@@ -967,7 +1025,7 @@ function searchCard() {
   const close = () => { search = null; };
   if (search.kind === 'opgave') return el('article', { class: 'card' },
     el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)), prepBlock(r),
-    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { search = null; startFor(r.title); }, true), more && button('Næste', () => { search.at++; }), button('Luk', close)));
+    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { search = null; startFor(r); }, true), more && button('Næste', () => { search.at++; }), button('Luk', close)));
   return el('article', { class: 'card' },
     el('div', { class: 'meta' }, el('span', {}, 'Gemt ' + dateText(isoDay(new Date(r.created_at))))), el('h2', {}, r.title), facts(r, search.kind),
     search.kind === 'idé' && r.task_id && el('p', { class: 'label' }, 'Den er blevet til en opgave i Nooty.'),
@@ -1003,6 +1061,15 @@ function choose() {
   if (agendaAt !== null) { const v = chooseAgenda(); if (v) return v; agendaAt = null; }
   if (holesFirst) { const v = chooseHole(); if (v) return v; holesFirst = false; }
 
+  const working = pomoTask();
+  if (working && pomo.ask) return { key: ['pa', working.id], message: 'Færdig, eller fortsætter vi?', card: () => resumeCard(working, true) };
+  if (quick) {
+    const t = quickTask(), known = t && info.get(String(t.id))?.estimated_minutes;
+    if (t) return { key: ['qt', t.id, known, prepKey(t)], message: known ? `Du har ${minutesText(quick.minutes)} Hvad med den her?`.replace(/(time|timer) Hvad/, '$1. Hvad') : 'Måske den her?', card: () => quickCard(t) };
+    return { key: ['qx', quick.minutes], message: quick.skipped.length ? 'Jeg har ikke flere, der passer til tiden.' : 'Jeg har ingen opgaver, der passer til tiden.', card: () => el('div', { class: 'buttons' },
+      quick.skipped.length > 0 && button('Vis dem igen', () => { quick.skipped = []; }), button('Luk', () => { quick = null; }, true)) };
+  }
+
   const shown = receipt && receipt.reply.intent !== 'færdig' && receipt.id !== load('vega_seen', '') && Date.now() - Date.parse(receipt.created_at) < RECEIPT_MS;
   if (shown) return { key: ['r', receipt.id], message: receipt.reply.message || receipt.reply.question, card: receiptCard };
   if (ready.length) return { key: ['d', ready[0].task.id, ready[0].at], message: 'Er den færdig?', card: () => readyCard(ready[0]) };
@@ -1034,6 +1101,8 @@ function choose() {
   const cue = cues.find(c => (meeting && meeting.created_at > c.created_at) || Date.now() - Date.parse(c.created_at) > CUE_WAIT_MS);
   if (cue) return { key: ['q', cue.id], message: `Du skrev "${cue.raw_text}" kl. ${clock(cue.created_at)}. Hvad var tanken?`, card: () => cueCard(cue) };
 
+  if (working && !pomo.end) return { key: ['pr', working.id], message: 'Du var i gang med den her.', card: () => resumeCard(working, false) };
+
   const done = preparedTask();
   if (done) return { key: ['k', done.id, prepKey(done)], message: 'Jeg har gjort den her klar.', card: () => preparedCard(done) };
 
@@ -1044,7 +1113,7 @@ function choose() {
   if (!next) return { key: 'idle', message: 'Hvad har du på hjerte?' };
   return { key: ['n', next.id, next.title, next.deadline, prepKey(next)], message: 'Næste', card: () => el('article', { class: 'card' },
     el('h2', {}, next.title), next.deadline >= dayFrom(0) && el('p', { class: 'date' }, 'Frist ' + dateText(next.deadline)), prepBlock(next),
-    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next.title); }, true)),
+    el('div', { class: 'buttons' }, button('Start Pomodoro', () => { startFor(next); }, true)),
     el('div', { class: 'links' }, deleteLink(next))) };
 }
 function chooseAgenda() {
@@ -1151,7 +1220,7 @@ $('compose').addEventListener('submit', e => {
 const LENGTHS = { fokus: 25, pause: 10, lang: 15 };
 const PHASES = { fokus: 'Fokus', pause: 'Pause', lang: 'Lang pause' };
 let settings = { ...LENGTHS, ...load('vega_pomo_settings', {}) };
-let pomo = { phase: 'fokus', round: 1, end: null, left: null, title: '', ...load('vega_pomo', {}) };
+let pomo = { phase: 'fokus', round: 1, end: null, left: null, title: '', task: null, ask: false, ...load('vega_pomo', {}) };
 const total = () => settings[pomo.phase] * 60000;
 const left = () => pomo.end ? pomo.end - Date.now() : pomo.left ?? total();
 function nextPhase() {
@@ -1169,7 +1238,15 @@ function signal() {
   o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 1.2);
 }
 function drawPomo() {
-  if (pomo.end && left() <= 0) { nextPhase(); signal(); }
+  if (pomo.end && left() <= 0) {
+    const worked = pomo.phase === 'fokus' && pomo.task;
+    nextPhase(); signal();
+    if (worked) { // Vega spørger, og opgaven har fået arbejde
+      pomo.ask = true; store('vega_pomo', pomo);
+      setMeta(worked, { last_progress_at: new Date().toISOString() }).catch(() => {});
+      show(false); render();
+    }
+  }
   const s = Math.max(0, Math.ceil(left() / 1000));
   const text = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   const started = pomo.end || pomo.left !== null;
@@ -1184,11 +1261,11 @@ function drawPomo() {
 }
 function startPomo() {
   try { audio ||= new AudioContext(); audio.resume(); } catch (e) { /* uden lyd */ }
-  pomo = { ...pomo, end: Date.now() + left(), left: null };
+  pomo = { ...pomo, end: Date.now() + left(), left: null, ask: false };
   store('vega_pomo', pomo); drawPomo();
 }
-function startFor(title) {
-  pomo.title = title;
+function startFor(t) {
+  Object.assign(pomo, { title: t.title, task: t.id, ask: false });
   if (!pomo.end) { if (pomo.phase !== 'fokus') nextPhase(); startPomo(); } else { store('vega_pomo', pomo); drawPomo(); }
   show(true);
 }

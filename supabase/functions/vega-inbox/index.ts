@@ -38,7 +38,7 @@ type Capture = {
   id: string; request_id: string; source: string; raw_text: string | null;
   state: string; error: string | null; attempts: number; last_attempt: string | null; created_at: string;
 };
-type Task = { id: number; title: string; deadline?: string; done?: boolean };
+type Task = { id: number; title: string; type?: string; parentId?: number | string | null; deadline?: string; done?: boolean };
 
 // Make gemmer nogle opgaver som tekst, evt. med fejl. En opgave, der ikke kan læses, springes over.
 // Opgaver gemt som tekst kan ikke rettes af vega_accept, så de tages heller ikke med her.
@@ -354,9 +354,11 @@ async function sortCapture(db: Db, capture: Capture, as: Kind | null) {
     ]);
     // Modellen ser korte id'er (T1, K1), som oversættes tilbage. Opdigtede id'er falder væk.
     const tasks = new Map<string, Task>();
-    for (const p of projects) {
-      const t = readTask(p);
-      if (t && !t.done && tasks.size < MAX_TASKS_IN_PROMPT) tasks.set(`T${tasks.size + 1}`, t);
+    // Opgaver uden type ligger i Nootys indbakke. De må ikke sendes til Gemini, før Brian har planlagt dem.
+    const all = projects.map(readTask).filter((t): t is Task => !!t);
+    const planned = (t: Task) => !!(t.type || all.find((x) => String(x.id) === String(t.parentId))?.type);
+    for (const t of all) {
+      if (!t.done && planned(t) && tasks.size < MAX_TASKS_IN_PROMPT) tasks.set(`T${tasks.size + 1}`, t);
     }
     const cues = new Map(cueRows.map((c, i) => [`K${i + 1}`, c.id]));
 

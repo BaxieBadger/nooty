@@ -98,6 +98,8 @@
   #pomo .buttons { width:100%; }
   #pomo details { width:100%; max-height:40dvh; overflow-y:auto; }
   #settings, .three { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  #voice-volume { width:100%; min-height:46px; accent-color:var(--gold); }
   [data-nooty-login] .btn { flex:none; min-height:44px; }
 </style>
 </head>
@@ -140,6 +142,12 @@
         <div><label for="late-times">Rykket, gange</label><input class="field" id="late-times" type="number" min="1" max="60"></div>
         <div><label for="late-days">Stille, dage</label><input class="field" id="late-days" type="number" min="1" max="60"></div>
       </div>
+      <p class="label">Vegas stemme på denne enhed</p>
+      <div class="two">
+        <div><label for="voice-when">Svarer højt</label><select class="field" id="voice-when"><option value="tale">Når jeg taler</option><option value="altid">Altid</option><option value="aldrig">Aldrig</option></select></div>
+        <div><label for="voice-volume">Lydstyrke</label><input id="voice-volume" type="range" min="10" max="100" step="10"></div>
+      </div>
+      <div class="links"><button class="link" id="voice-try" type="button">Prøv stemmen</button><span class="label" id="voice-note" role="status" style="align-self:center"></span></div>
       <label for="style">Dine egne tekster (3-5 stykker), så Vegas udkast lyder som dig. Undgå personoplysninger.</label>
       <textarea class="field" id="style" rows="5" maxlength="12000"></textarea>
       <div class="links"><button class="link" id="style-save" type="button">Gem teksterne</button><span class="label" id="style-note" role="status" style="align-self:center"></span></div>
@@ -150,6 +158,7 @@
 
 <script src="js/nooty-login.js"></script>
 <script src="js/vega-tale.js"></script>
+<script src="js/vega-stemme.js"></script>
 <script src="js/vega-klar.js" data-kun-kald></script>
 <script src="js/vega-huller.js"></script>
 <script src="js/vega-igang.js"></script>
@@ -393,8 +402,9 @@ async function flush() {
     try {
       if (item.speech && !(await hear(item))) { outbox.shift(); store('vega_outbox', outbox); sendError = ''; continue; }
       if (item.command) {
-        await api('/functions/v1/vega-command', { method: 'POST', body: { request_id: item.request_id, text: item.text, spoken: !!item.spoken }, timeout: 45000 });
+        const { reply } = await api('/functions/v1/vega-command', { method: 'POST', body: { request_id: item.request_id, text: item.text, spoken: !!item.spoken }, timeout: 45000 });
         lastCue = null; outbox.shift(); store('vega_outbox', outbox); sendError = '';
+        if (reply && reply.intent !== 'færdig' && !outbox.length) sayAloud(spokenReply(reply)); // uden at vente på skærmen
         continue;
       }
       const r = await api('/functions/v1/vega-inbox', { method: 'POST', body: { request_id: item.request_id, text: item.text }, timeout: 30000 });
@@ -411,6 +421,7 @@ async function flush() {
   }
   sending = false;
   await refresh();
+  answerAloud();
   prepareNew(); // en ny opgave skal også gøres klar
 }
 let lastCue = null, sendError = '';
@@ -1298,6 +1309,52 @@ function render() {
   $('middle').scrollTop = 0;
 }
 
+// ── Vega svarer højt. Fejler stemmen, står svaret stadig på skærmen ──
+let voice = { when: 'tale', volume: 100, ...load('vega_stemme', {}) };
+let toAnswer = 0; // Brian venter på et svar siden dette tidspunkt
+function expectAnswer(spoken) {
+  toAnswer = voice.when === 'altid' || (spoken && voice.when === 'tale') ? Date.now() : 0;
+  if (toAnswer) VegaStemme.unlock();
+  voiceNote(toAnswer ? 'Venter på svaret.' : spoken ? 'Stemmen er slået fra.' : 'Du skrev, så jeg svarede kun på skærmen.');
+}
+// Indstillingerne viser, hvad der skete sidst, for ellers er en fejl bare stilhed
+const voiceNote = text => { $('voice-note').textContent = 'Seneste svar: ' + text; };
+const secondsText = ms => (ms / 1000).toFixed(1).replace('.', ',') + ' sek.';
+function sayAloud(text) {
+  if (!toAnswer) return;
+  const asked = toAnswer, from = Date.now();
+  toAnswer = 0;
+  const silent = outbox.length || offline ? 'Der var ikke forbindelse.' : speaking ? 'Du var ved at tale igen.' : document.hidden ? 'Siden var ikke fremme.' : $('vega-view').inert ? 'Uret var fremme.' : !text && 'Der var ikke noget nyt svar.';
+  if (silent) return voiceNote(silent);
+  voiceNote('Henter lyden.');
+  VegaStemme.say(text.replace(/\bmin\./g, 'minutter.'), { volume: voice.volume / 100 })
+    .then(played => voiceNote(played ? `Læst op. Svaret tog ${secondsText(from - asked)}, og lyden tog ${secondsText(Date.now() - from)}` : 'Stoppet af et tryk, før lyden var klar.'))
+    .catch(e => { voiceNote(e.message); console.warn('Vegas stemme:', e.message); });
+}
+// Opgaver i Nootys indbakke må ikke sendes til Gemini, før de er planlagt
+function spoken(message, title, deadline, question) {
+  const planned = t => t.type || tasks.find(p => String(p.id) === String(t.parentId))?.type;
+  const named = title && !tasks.some(t => t.title === title && !planned(t));
+  const what = named ? title.replace(/[.\s]+$/, '') + (deadline ? `, frist ${dateText(deadline)}` : '') : '';
+  const first = !what || !message ? message : /[?!]$/.test(message) ? `${message} ${what}.` : `${message.replace(/\.$/, '')}: ${what}.`;
+  return [first, question !== message && question].filter(Boolean).join(' ');
+}
+const spokenReply = r => spoken(r.message, r.title, r.deadline, r.question);
+// Svaret, der står på skærmen. Mødenoter, kladder og lister læses ikke op
+function spokenScreen() {
+  if (flash) return flash;
+  const v = choose(), kind = [v.key].flat()[0];
+  if (kind === 'r') return ''; // et gammelt svar. Nye bliver læst op, når de kommer
+  if (['hf', 'mf'].includes(kind)) return 'Har du fået svar?'; // uden navnet på kollegaen
+  const t = kind === 'd' ? ready[0].task : kind === 's' ? search.hits[search.at] : kind === 'qt' ? quickTask() : kind === 'n' ? nextTask() : null;
+  return t ? spoken(v.message, t.title, t.deadline, kind === 'qt' && $('middle').querySelector('.ask')?.textContent) : v.message;
+}
+const answerAloud = () => { if (toAnswer) sayAloud(spokenScreen()); };
+// Et tryk hvor som helst stopper stemmen. Er lyden kun på vej, er det kun et tryk på en knap, der stopper den
+for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, e => {
+  if (VegaStemme.playing() || (type === 'pointerdown' && e.target.closest?.('#vega-view button'))) VegaStemme.stop();
+}, true);
+
 // ── Tekstfeltet og mikrofonen ──
 const MIC = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>';
 let speaking = '', speakTimer = null; // '', 'åbner', 'optager' eller 'gemmer'
@@ -1324,6 +1381,7 @@ async function startSpeech() {
 async function endSpeech() {
   if (speaking !== 'optager') return;
   clearInterval(speakTimer);
+  expectAnswer(true);
   speaking = 'gemmer'; $('rec-time').textContent = 'Et øjeblik…'; drawCompose();
   let sent = null;
   try {
@@ -1347,8 +1405,9 @@ $('compose').addEventListener('submit', e => {
   if (!text) return startSpeech();
   $('text').value = ''; fit(); $('text').focus();
   flash = ''; search = asking = deleting = agendaAt = weekView = dayView = cutting = dating = null; lastCue = null;
+  expectAnswer(false);
   const local = localAnswer(text);
-  if (local) run(local);
+  if (local) run(local).then(answerAloud);
   else if (isCommand(text)) add({ request_id: uuid(), text, command: true });
   else queue(text);
 });
@@ -1434,6 +1493,15 @@ for (const k of Object.keys(VegaIgang.LIMITS)) {
     e.target.value = limits[k]; store('vega_udskudt', limits); render();
   });
 }
+$('voice-when').value = voice.when; $('voice-volume').value = voice.volume;
+$('voice-when').addEventListener('change', e => { voice.when = e.target.value; store('vega_stemme', voice); });
+$('voice-volume').addEventListener('change', e => { voice.volume = +e.target.value; store('vega_stemme', voice); });
+$('voice-try').addEventListener('click', async () => {
+  $('voice-note').textContent = 'Et øjeblik…';
+  VegaStemme.unlock();
+  try { await VegaStemme.say('Hej Brian. Sådan lyder jeg.', { volume: voice.volume / 100 }); $('voice-note').textContent = ''; }
+  catch (e) { $('voice-note').textContent = e.message; }
+});
 setInterval(drawPomo, 500);
 
 // Brians egne tekster ligger i databasen og bruges kun som eksempler på tonen

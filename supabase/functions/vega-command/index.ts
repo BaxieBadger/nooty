@@ -47,7 +47,7 @@ class UserError extends Error {}
 type Json = Record<string, unknown>;
 type Reply = Json & { intent?: string; ref?: string; question?: string };
 type Capture = { id: string; raw_text: string | null; state: string; error: string | null; attempts: number; last_attempt: string | null; created_at: string; reply: Reply | null };
-type Task = { id: number; title: string; deadline?: string; done?: boolean; parentId?: number | string | null; locked?: boolean };
+type Task = { id: number; title: string; type?: string; deadline?: string; done?: boolean; parentId?: number | string | null; locked?: boolean };
 
 // ── Database (PostgREST med brugerens eget login) ──
 function database(authorization: string, apikey: string) {
@@ -281,16 +281,21 @@ const alike = (a: string, b: string) => {
   const n = Math.min(a.length, b.length);
   return a === b || (n >= 4 && a.slice(0, Math.max(4, n - 1)) === b.slice(0, Math.max(4, n - 1)));
 };
-function candidates(found: Json, text: string, tasks: Map<string, Task>): Task[] {
+// Opgaver i Nootys indbakke (unplanned) kender modellen ikke, så dem finder koden selv på ordene.
+function candidates(found: Json, text: string, tasks: Map<string, Task>, unplanned: Task[]): Task[] {
   const pick = (id: unknown) => tasks.get(clean(id).toUpperCase());
   const chosen = pick(found.task);
   const others = (Array.isArray(found.other_tasks) ? found.other_tasks : []).map(pick).filter((t): t is Task => !!t);
-  if (!chosen) return [...new Set(others)];
   const said = [...new Set(keywords(text))];
   const score = (t: Task) => { const w = keywords(t.title); return said.filter((k) => w.some((x) => alike(k, x))).length; };
+  if (!chosen) {
+    // "Jeg venter på …" kan også være noget nyt, så ét fælles ord er ikke nok
+    const best = Math.max(found.intent === "venter" ? 2 : 1, ...others.map(score), ...unplanned.map(score));
+    return [...new Set([...others, ...unplanned.filter((t) => score(t) === best)])];
+  }
   const best = score(chosen);
   const family = (t: Task) => String(t.parentId || t.id);
-  const rivals = [...others, ...(best ? [...tasks.values()].filter((t) => score(t) >= best) : [])]
+  const rivals = [...others, ...(best ? [...tasks.values()].filter((t) => score(t) >= best) : []), ...unplanned.filter((t) => score(t) >= Math.max(1, best))]
     .filter((t) => t.id !== chosen.id && family(t) !== family(chosen));
   return [...new Set([chosen, ...rivals])];
 }
@@ -310,7 +315,7 @@ const answer = (reply: Json): Step => ({ action: "svar", p: { reply } });
 const REFUSE = "Den opgave er gemt på en måde, så jeg ikke kan rette den. Gør det i Nooty.";
 
 // Fra modellens svar til én handling. Er der tvivl, bliver det til et spørgsmål, og intet ændres.
-function plan(found: Json, text: string, tasks: Map<string, Task>, asked: Capture | null): Step {
+function plan(found: Json, text: string, tasks: Map<string, Task>, unplanned: Task[], asked: Capture | null): Step {
   const now = today();
   const title = clean(found.title, 160);
   const intent = clean(found.intent);
@@ -341,7 +346,7 @@ function plan(found: Json, text: string, tasks: Map<string, Task>, asked: Captur
     const person = clean(found.person, 80);
     if (intent === "venter" && !person) return answer({ question: "Hvem venter du på?" });
     const due = intent === "frist" ? checkDeadline(found.deadline, clean(found.deadline_text, 80), now) : null;
-    const list = candidates(found, text, tasks);
+    const list = candidates(found, text, tasks, unplanned);
     // Det, der skal ske, når Brian har valgt opgaven. Bruges også af knapperne i vega.html
     const email = clean(found.mail_body) ? { subject: clean(found.mail_subject, 200), body: clean(found.mail_body) } : null;
     const step = (t: Task): Step => ({ action: intent, p: {
@@ -349,7 +354,7 @@ function plan(found: Json, text: string, tasks: Map<string, Task>, asked: Captur
       ...(intent === "færdig" ? { email } : intent === "venter" ? { person, text } : { deadline: due?.deadline }),
       reply: { title: t.title, message: intent === "færdig" ? "Klar til at blive lukket." : intent === "venter" ? `Sat på vent. Du venter på ${person}.` : "Fristen er flyttet.", deadline: due?.deadline ?? null },
     } });
-    if (list.length > 1) {
+    if (list.length > 1 || unplanned.includes(list[0])) { // et gæt på ordene alene skal Brian bekræfte
       return answer({ question: intent === "færdig" ? "Hvilken opgave er færdig?" : "Hvilken opgave mener du?",
         options: due && !due.deadline ? [] : list.filter((t) => !t.locked).slice(0, 4).map((t) => ({ label: t.title, deadline: t.deadline || null, ...step(t) })) });
     }
@@ -377,26 +382,34 @@ async function understand(db: Db, c: Capture, text: string, spoken: boolean): Pr
     db.get(`vega_captures?select=id,raw_text,reply,created_at&reply=not.is.null&id=neq.${c.id}&order=created_at.desc&limit=1`) as Promise<Capture[]>,
   ]);
   // Modellen ser korte id'er (T1, T2), som oversættes tilbage. Opdigtede id'er falder væk.
-  const tasks = new Map<string, Task>();
-  for (const p of projects) {
-    const t = readTask(p);
-    if (t && !t.done && tasks.size < MAX_TASKS_IN_PROMPT) tasks.set(`T${tasks.size + 1}`, t);
-  }
+  // Opgaver uden type ligger i Nootys indbakke. De må ikke sendes til Gemini, før Brian har planlagt dem.
+  const all = projects.map(readTask).filter((t): t is Task => !!t);
+  const planned = (t: Task) => !!(t.type || all.find((x) => String(x.id) === String(t.parentId))?.type);
+  const open = all.filter((t) => !t.done);
+  const tasks = new Map(open.filter(planned).slice(0, MAX_TASKS_IN_PROMPT).map((t, i) => [`T${i + 1}`, t]));
+  let unplanned = open.filter((t) => !planned(t));
   const alias = (id: unknown) => [...tasks].find(([, t]) => String(t.id) === String(id))?.[0];
   const asked = last[0]?.reply?.question && Date.parse(c.created_at) - Date.parse(last[0].created_at) < CONTEXT_MS ? last[0] : null;
-  const about = alias(asked?.reply?.task_id ?? asked?.reply?.ref);
+  const askedId = asked?.reply?.task_id ?? asked?.reply?.ref;
+  // Spurgte Vega til en opgave i indbakken, får modellen kun id'et, så den kan forstå svaret
+  const secret = askedId ? unplanned.find((t) => String(t.id) === String(askedId)) : undefined;
+  const listed = [...tasks];
+  if (secret) { tasks.set("T0", secret); unplanned = unplanned.filter((t) => t !== secret); }
+  const about = alias(askedId);
+  // Kan være en opgave, der er lukket eller ændret siden, så titlen kontrolleres også
+  const subject = secret || all.some((t) => t.title === asked?.reply?.title && !planned(t)) ? "en opgave" : asked?.reply?.title;
 
   const now = today();
   const context = [
     `Nu er det ${longDate(now)} ${now.slice(0, 4)} kl. ${timeNow()}.`,
     `Kalender:\n${Array.from({ length: 28 }, (_, i) => addDays(now, i)).map((d) => `${weekday(d)} ${d} (uge ${isoWeek(d)})`).join("\n")}`,
     spoken ? SPOKEN : "",
-    `Åbne opgaver:\n${[...tasks].map(([id, t]) => `${id}: ${t.title}${t.parentId ? ` (delopgave af ${alias(t.parentId) || "en anden opgave"})` : ""}${t.deadline ? ` (frist ${String(t.deadline).slice(0, 10)})` : ""}`).join("\n") || "(ingen)"}`,
-    asked ? `Lige før blev der sagt: "${asked.raw_text || ""}"\nVega svarede: "${asked.reply!.question}"${asked.reply!.title ? `\nDet handlede om: ${asked.reply!.title}${about ? ` (${about})` : ""}` : ""}` : "",
+    `Åbne opgaver:\n${listed.map(([id, t]) => `${id}: ${t.title}${t.parentId ? ` (delopgave af ${alias(t.parentId) || "en anden opgave"})` : ""}${t.deadline ? ` (frist ${String(t.deadline).slice(0, 10)})` : ""}`).join("\n") || "(ingen)"}`,
+    asked ? `Lige før blev der sagt: "${asked.raw_text || ""}"\nVega svarede: "${asked.reply!.question}"${subject ? `\nDet handlede om: ${subject}${about ? ` (${about})` : ""}` : ""}` : "",
   ].filter(Boolean).join("\n\n");
 
   const found = await askGemini([MAIN(), FAST()], systemPrompt(Deno.env.get("VEGA_NAVN") || "ejeren"), { text: `${context}\n\n<besked>\n${text}\n</besked>` }, SCHEMA);
-  return found.intent === "flere" ? "flere" : plan(found, text, tasks, asked);
+  return found.intent === "flere" ? "flere" : plan(found, text, tasks, unplanned, asked);
 }
 
 async function command(db: Db, request_id: string, text: string, spoken: boolean, handOver: (id: string) => Promise<void>) {

@@ -1561,7 +1561,7 @@ async function wallAddDeletedIds(ids){
   }catch(e){ console.warn('deletedIds-opdatering fejlede:', e); }
 }
 NootyVoice.init({
-  getTasks: () => state.projects,
+  getTasks: () => state.projects.filter(p => p.type || state.projects.some(x => x.type && String(x.id) === String(p.parentId))), // indbakken må ikke sendes til Gemini
   types: VOICE_TYPES,
   getConfig: () => ({ url: SUPABASE_URL, key: SUPABASE_KEY }),
   position: { right: 'calc(96px + var(--safe-r))', bottom: 'calc(28px + var(--safe-b))' }, // til venstre for ⚡

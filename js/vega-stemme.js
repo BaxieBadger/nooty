@@ -4,10 +4,11 @@
 //   VegaStemme.unlock();                      // i selve trykket, ellers må Safari ikke afspille lyd senere
 //   await VegaStemme.say(text, { volume });   // sandt, når lyden er i gang. Kaster en fejl, hvis den ikke kom
 //   VegaStemme.playing();                     // sandt, mens der er lyd
+//   VegaStemme.pending();                     // sandt, mens lyden er på vej
 //   VegaStemme.stop();                        // stopper lyden, også hvis den er på vej
 (function () {
   const RATE = 24000;
-  const MAX = 300;            // samme loft som i vega-voice
+  const MAX = 300;            // et svar. En opsamling må være 1.000, som er loftet i vega-voice
   const TIMEOUT_MS = 20000;   // så længe ventes der på den første lyd
   const LEAD = 0.15;          // sekunder i forvejen, så små ophold på nettet ikke høres
   let ctx = null, current = null; // current: { request, out, end }
@@ -28,7 +29,8 @@
   }
 
   const playing = () => !!current?.end && ctx.currentTime < current.end;
-  const short = text => text.length <= MAX ? text : text.slice(0, MAX - 1).replace(/\s+\S*$/, '') + '…';
+  const pending = () => !!current && !current.end;
+  const short = (text, max) => text.length <= max ? text : text.slice(0, max - 1).replace(/\s+\S*$/, '') + '…';
 
   // Lægger et stykke lyd i forlængelse af det forrige
   function add(mine, bytes) {
@@ -40,7 +42,7 @@
     mine.end = at + buffer.duration;
   }
 
-  async function say(text, { volume = 1 } = {}) {
+  async function say(text, { volume = 1, max = MAX } = {}) {
     stop();
     const mine = current = { request: new AbortController(), out: null, end: 0 };
     const timer = setTimeout(() => mine.request.abort(), TIMEOUT_MS);
@@ -48,7 +50,7 @@
       const key = localStorage.getItem('fb_sb_key') || '';
       const r = await NootyLogin.fetch((localStorage.getItem('fb_sb_url') || '').replace(/\/$/, '') + '/functions/v1/vega-voice', {
         method: 'POST', signal: mine.request.signal, headers: { apikey: key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: short(text) }),
+        body: JSON.stringify({ text: short(text, max) }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || `Stemmen svarer ikke, som den skal (${r.status}).`);
       if (current !== mine) return false;
@@ -71,9 +73,10 @@
       return true;
     } catch (e) {
       if (current !== mine) return false; // stoppet med vilje
+      current = null;
       throw e.name === 'AbortError' ? new Error('Stemmen svarede ikke i tide.') : e;
     } finally { clearTimeout(timer); }
   }
 
-  window.VegaStemme = { say, stop, unlock, playing };
+  window.VegaStemme = { say, stop, unlock, playing, pending };
 })();

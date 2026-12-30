@@ -1011,7 +1011,7 @@ function morningCard({ top, quick: small, later: rest }) {
     el('ol', {}, top.map(t => el('li', {}, el('strong', {}, fullTitle(t)), when(t) && [el('br'), el('span', { class: 'label' }, when(t))]))),
     small.length > 0 && [el('h3', {}, 'Hurtige'), el('ul', {}, small.map(t => el('li', {}, taskLine(t))))],
     rest.length > 0 && [el('h3', {}, 'Kan vente'), el('ul', {}, rest.slice(0, 3).map(t => el('li', {}, fullTitle(t)))), rest.length > 3 && el('p', { class: 'label' }, `Og ${rest.length - 3} til.`)],
-    el('div', { class: 'buttons' }, button('Start den første', () => { closeDay('morgen'); startFor(top[0]); }, true), button('Luk', () => closeDay('morgen'))));
+    el('div', { class: 'buttons' }, button('Start den første', () => { closeDay('morgen'); startFor(top[0]); }, true), button('Luk', () => closeDay('morgen'))), readAloud(spokenMorning({ top, quick: small, later: rest })));
 }
 function afternoonCard({ done, move, next }, day, late) {
   const to = day === dayFrom(1) ? 'i morgen' : dateText(day), boxes = move.map(t => [t, el('input', { type: 'checkbox', checked: true })]);
@@ -1029,6 +1029,7 @@ function afternoonCard({ done, move, next }, day, late) {
     move.length > 0 && [el('h3', {}, 'Frist i dag, ikke færdig'), boxes.map(([t, box]) => el('label', { class: 'check' }, box, fullTitle(t)))],
     next && [el('h3', {}, `Forslag til ${to}`), el('p', {}, fullTitle(next)), prep.get(String(next.id))?.next_step && el('p', {}, el('span', { class: 'label' }, 'Næste skridt: '), prep.get(String(next.id)).next_step)],
     el('div', { class: 'buttons' }, move.length > 0 && button(`Flyt til ${to}`, save, true), button('Luk', () => closeDay('eftermiddag'), !move.length)),
+    readAloud(spokenAfternoon({ done, move, next }, to, late)),
     late > 0 && el('div', { class: 'links' }, link(`${late} med overskredet frist`, () => { closeDay('eftermiddag'); agendaAt = 'frister'; })));
 }
 
@@ -1332,8 +1333,8 @@ function sayAloud(text) {
     .catch(e => { voiceNote(e.message); console.warn('Vegas stemme:', e.message); });
 }
 // Opgaver i Nootys indbakke må ikke sendes til Gemini, før de er planlagt
+const planned = t => t.type || tasks.find(p => String(p.id) === String(t.parentId))?.type;
 function spoken(message, title, deadline, question) {
-  const planned = t => t.type || tasks.find(p => String(p.id) === String(t.parentId))?.type;
   const named = title && !tasks.some(t => t.title === title && !planned(t));
   const what = named ? title.replace(/[.\s]+$/, '') + (deadline ? `, frist ${dateText(deadline)}` : '') : '';
   const first = !what || !message ? message : /[?!]$/.test(message) ? `${message} ${what}.` : `${message.replace(/\.$/, '')}: ${what}.`;
@@ -1350,9 +1351,38 @@ function spokenScreen() {
   return t ? spoken(v.message, t.title, t.deadline, kind === 'qt' && $('middle').querySelector('.ask')?.textContent) : v.message;
 }
 const answerAloud = () => { if (toAnswer) sayAloud(spokenScreen()); };
+// Opsamlingerne læses kun op, når Brian trykker på knappen
+const listed = (list, name = t => t.title.replace(/[.\s]+$/, '')) => {
+  const known = list.filter(planned), names = known.slice(0, 5).map(name), more = list.length - names.length;
+  if (more) names.push(!names.length ? (more === 1 ? 'en opgave fra indbakken' : `${more} opgaver fra indbakken`) : `${more} til`);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} og ${names.at(-1)}` : names[0];
+};
+function spokenMorning({ top, quick: small, later: rest }) {
+  const when = t => !t.deadline ? '' : t.deadline === dayFrom(0) ? ', frist i dag' : t.deadline < dayFrom(0) ? `, fristen var ${dateText(t.deadline)}` : `, frist ${dateText(t.deadline)}`;
+  const name = t => (planned(t) ? t.title.replace(/[.\s]+$/, '') : 'en opgave fra indbakken') + when(t);
+  return [top.length === 1 ? `Det vigtigste i dag er ${name(top[0])}.` : `De vigtigste i dag. ${top.map((t, i) => `${['Først', 'Så', 'Og til sidst'][i]} ${name(t)}.`).join(' ')}`,
+    small.length && `Hurtige: ${listed(small)}.`, rest.length && (rest.length === 1 ? 'En anden opgave kan vente.' : `${rest.length} andre kan vente.`)].filter(Boolean).join(' ');
+}
+const spokenAfternoon = ({ done, move, next }, to, late) => [done.length && `Det fik du gjort: ${listed(done)}.`, move.length && `Ikke færdig med frist i dag: ${listed(move)}.`,
+  next && `Forslag til ${to}: ${listed([next])}.`, late && (late === 1 ? 'En opgave har overskredet fristen.' : `${late} opgaver har overskredet fristen.`)].filter(Boolean).join(' ');
+function readAloud(text) {
+  const note = el('span', { class: 'label', role: 'status', style: 'align-self:center' });
+  const read = async () => {
+    if (silenced) return; // trykket stoppede stemmen
+    note.textContent = 'Et øjeblik…';
+    VegaStemme.unlock();
+    try {
+      note.textContent = await VegaStemme.say(text, { volume: voice.volume / 100, max: 1000 }) ? 'Tryk for at stoppe' : '';
+      const timer = setInterval(() => { if (!VegaStemme.playing()) { clearInterval(timer); note.textContent = ''; } }, 300);
+    } catch (e) { note.textContent = e.message; }
+  };
+  return el('div', { class: 'links' }, el('button', { type: 'button', class: 'link', on: read }, 'Læs op'), note);
+}
+let silenced = false; // om det seneste tryk stoppede stemmen
 // Et tryk hvor som helst stopper stemmen. Er lyden kun på vej, er det kun et tryk på en knap, der stopper den
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, e => {
-  if (VegaStemme.playing() || (type === 'pointerdown' && e.target.closest?.('#vega-view button'))) VegaStemme.stop();
+  silenced = VegaStemme.playing() || (VegaStemme.pending() && type === 'pointerdown' && !!e.target.closest?.('#vega-view button'));
+  if (silenced) VegaStemme.stop();
 }, true);
 
 // ── Tekstfeltet og mikrofonen ──

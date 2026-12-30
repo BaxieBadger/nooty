@@ -9,9 +9,9 @@
 
 const MODEL = "gemini-3.8-flash-tts";
 const VOICE = "Sulafat"; // valgt af Brian efter lytteprøven
-const MAX_TEXT = 300;
+const MAX_TEXT = 1_000; // et svar er højst 300 tegn, en opsamling højst 1.000
 const FIRST_SOUND_MS = 15_000; // så længe ventes der på den første lyd
-const TOTAL_MS = 60_000;
+const TOTAL_MS = 120_000;
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",

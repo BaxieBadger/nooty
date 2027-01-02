@@ -380,8 +380,8 @@ async function hear(item) {
   const audio = await recordings('readonly', s => s.get(item.request_id));
   if (!audio) return false;
   try {
-    const { text } = await api('/functions/v1/vega-command', { method: 'POST', body: { audio }, timeout: 45000 });
-    item.text = text;
+    const from = Date.now(), { text, ms } = await api('/functions/v1/vega-command', { method: 'POST', body: { audio }, timeout: 45000 });
+    item.text = text; times = [timeText('Skrev ned', from, ms)];
   } catch (e) {
     if (![400, 413, 422].includes(e.status)) throw e;
     flash = e.shown || 'Optagelsen kunne ikke bruges.';
@@ -402,8 +402,9 @@ async function flush() {
     try {
       if (item.speech && !(await hear(item))) { outbox.shift(); store('vega_outbox', outbox); sendError = ''; continue; }
       if (item.command) {
-        const { reply } = await api('/functions/v1/vega-command', { method: 'POST', body: { request_id: item.request_id, text: item.text, spoken: !!item.spoken }, timeout: 45000 });
+        const from = Date.now(), { reply, ms } = await api('/functions/v1/vega-command', { method: 'POST', body: { request_id: item.request_id, text: item.text, spoken: !!item.spoken }, timeout: 45000 });
         lastCue = null; outbox.shift(); store('vega_outbox', outbox); sendError = '';
+        times = [...(item.spoken ? times : []), timeText('Forstod', from, ms)];
         if (reply && reply.intent !== 'færdig' && !outbox.length) sayAloud(spokenReply(reply)); // uden at vente på skærmen
         continue;
       }
@@ -614,7 +615,7 @@ function receiptCard() {
   const publish = value => act('må_udgives', { story_id: r.ref, value, reply: { title: r.title, message: value === 'ja' ? 'Noteret: Den må komme ud.' : 'Noteret: Den må ikke komme ud endnu.' } });
   const setDate = deadline => run(() => deadline ? act('frist', { task_id: taskId, deadline, reply: { title: r.title, message: 'Fristen er sat.', deadline } }) : seen());
   return el('article', { class: 'card' },
-    r.title && el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)),
+    r.title && el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)), r.when && el('p', { class: 'date' }, 'Tidspunkt: ' + r.when),
     r.subtasks?.length ? [el('span', { class: 'label' }, 'Delopgaver'), el('ul', {}, r.subtasks.map(t => el('li', {}, t)))] : null,
     r.question && r.message && el('p', { class: 'ask' }, r.question), mailDraft(r.email),
     r.ask === 'frist' && dateChips(setDate),
@@ -1320,6 +1321,8 @@ function expectAnswer(spoken) {
 }
 // Indstillingerne viser, hvad der skete sidst, for ellers er en fejl bare stilhed
 const voiceNote = text => { $('voice-note').textContent = 'Seneste svar: ' + text; };
+let times = []; // hvor lang tid hvert kald tog, og hvor meget af det der var Gemini
+const timeText = (what, from, ms) => `${what} på ${secondsText(Date.now() - from)}${ms?.model ? ` (${ms.model} ${secondsText(ms.gemini)})` : ''}`;
 const secondsText = ms => (ms / 1000).toFixed(1).replace('.', ',') + ' sek.';
 function sayAloud(text) {
   if (!toAnswer) return;
@@ -1329,18 +1332,18 @@ function sayAloud(text) {
   if (silent) return voiceNote(silent);
   voiceNote('Henter lyden.');
   VegaStemme.say(text.replace(/\bmin\./g, 'minutter.'), { volume: voice.volume / 100 })
-    .then(played => voiceNote(played ? `Læst op. Svaret tog ${secondsText(from - asked)}, og lyden tog ${secondsText(Date.now() - from)}` : 'Stoppet af et tryk, før lyden var klar.'))
+    .then(played => voiceNote(played ? `Læst op. Svaret tog ${secondsText(from - asked)}, og lyden tog ${secondsText(Date.now() - from)} ${times.join('. ')}` : 'Stoppet af et tryk, før lyden var klar.'))
     .catch(e => { voiceNote(e.message); console.warn('Vegas stemme:', e.message); });
 }
 // Opgaver i Nootys indbakke må ikke sendes til Gemini, før de er planlagt
 const planned = t => t.type || tasks.find(p => String(p.id) === String(t.parentId))?.type;
-function spoken(message, title, deadline, question) {
+function spoken(message, title, deadline, question, when) {
   const named = title && !tasks.some(t => t.title === title && !planned(t));
   const what = named ? title.replace(/[.\s]+$/, '') + (deadline ? `, frist ${dateText(deadline)}` : '') : '';
   const first = !what || !message ? message : /[?!]$/.test(message) ? `${message} ${what}.` : `${message.replace(/\.$/, '')}: ${what}.`;
-  return [first, question !== message && question].filter(Boolean).join(' ');
+  return [first, when && `Tidspunkt: ${when.replace(/[.\s]+$/, '')}.`, question !== message && question].filter(Boolean).join(' ');
 }
-const spokenReply = r => spoken(r.message, r.title, r.deadline, r.question);
+const spokenReply = r => spoken(r.message, r.title, r.deadline, r.question, r.when);
 // Svaret, der står på skærmen. Mødenoter, kladder og lister læses ikke op
 function spokenScreen() {
   if (flash) return flash;

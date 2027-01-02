@@ -1339,9 +1339,7 @@ function sayAloud(text) {
 const planned = t => t.type || tasks.find(p => String(p.id) === String(t.parentId))?.type;
 function spoken(message, title, deadline, question, when) {
   const named = title && !tasks.some(t => t.title === title && !planned(t));
-  const what = named ? title.replace(/[.\s]+$/, '') + (deadline ? `, frist ${dateText(deadline)}` : '') : '';
-  const first = !what || !message ? message : /[?!]$/.test(message) ? `${message} ${what}.` : `${message.replace(/\.$/, '')}: ${what}.`;
-  return [first, when && `Tidspunkt: ${when.replace(/[.\s]+$/, '')}.`, question !== message && question].filter(Boolean).join(' ');
+  return VegaStemme.phrase({ message, title: named && title, deadline, question, when });
 }
 const spokenReply = r => spoken(r.message, r.title, r.deadline, r.question, r.when);
 // Svaret, der står på skærmen. Mødenoter, kladder og lister læses ikke op

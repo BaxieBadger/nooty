@@ -6,6 +6,8 @@
 //   VegaStemme.playing();                     // sandt, mens der er lyd
 //   VegaStemme.pending();                     // sandt, mens lyden er på vej
 //   VegaStemme.stop();                        // stopper lyden, også hvis den er på vej
+//   VegaStemme.ready();                       // sandt, når browseren tillader lyd
+//   VegaStemme.phrase({ message, title, deadline, question, when }); // et svar fra Vega som én sætning
 (function () {
   const RATE = 24000;
   const MAX = 300;            // et svar. En opsamling må være 1.000, som er loftet i vega-voice
@@ -30,6 +32,7 @@
 
   const playing = () => !!current?.end && ctx.currentTime < current.end;
   const pending = () => !!current && !current.end;
+  const ready = () => ctx?.state === 'running';
   const short = (text, max) => text.length <= max ? text : text.slice(0, max - 1).replace(/\s+\S*$/, '') + '…';
 
   // Lægger et stykke lyd i forlængelse af det forrige
@@ -78,5 +81,18 @@
     } finally { clearTimeout(timer); }
   }
 
-  window.VegaStemme = { say, stop, unlock, playing, pending };
+  function dateText(iso) {
+    const d = new Date(iso + 'T12:00:00');
+    if (isNaN(d)) return iso;
+    const o = { weekday: 'long', day: 'numeric', month: 'long' };
+    if (d.getFullYear() !== new Date().getFullYear()) o.year = 'numeric';
+    return d.toLocaleDateString('da-DK', o);
+  }
+  function phrase({ message, title, deadline, question, when }) {
+    const what = title ? title.replace(/[.\s]+$/, '') + (deadline ? `, frist ${dateText(deadline)}` : '') : '';
+    const first = !what || !message ? message : /[?!]$/.test(message) ? `${message} ${what}.` : `${message.replace(/\.$/, '')}: ${what}.`;
+    return [first, when && `Tidspunkt: ${when.replace(/[.\s]+$/, '')}.`, question !== message && question].filter(Boolean).join(' ');
+  }
+
+  window.VegaStemme = { say, stop, unlock, playing, pending, ready, phrase };
 })();

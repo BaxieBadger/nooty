@@ -615,7 +615,7 @@ function receiptCard() {
   const publish = value => act('må_udgives', { story_id: r.ref, value, reply: { title: r.title, message: value === 'ja' ? 'Noteret: Den må komme ud.' : 'Noteret: Den må ikke komme ud endnu.' } });
   const setDate = deadline => run(() => deadline ? act('frist', { task_id: taskId, deadline, reply: { title: r.title, message: 'Fristen er sat.', deadline } }) : seen());
   return el('article', { class: 'card' },
-    r.title && el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)), r.when && el('p', { class: 'date' }, 'Tidspunkt: ' + r.when),
+    r.title && el('h2', {}, r.title), r.deadline && el('p', { class: 'date' }, 'Frist ' + dateText(r.deadline)), r.when && el('p', { class: 'date' }, 'Tidspunkt: ' + r.when), r.details && el('p', {}, r.details),
     r.subtasks?.length ? [el('span', { class: 'label' }, 'Delopgaver'), el('ul', {}, r.subtasks.map(t => el('li', {}, t)))] : null,
     r.question && r.message && el('p', { class: 'ask' }, r.question), mailDraft(r.email),
     r.ask === 'frist' && dateChips(setDate),

@@ -317,6 +317,7 @@
   .field label{ display:block; font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:4px; }
   .field input{ width:100%; padding:9px 12px; border:1.5px solid var(--border); border-radius:999px; background:var(--surface2);
     font-size:13px; font-family:inherit; outline:none; }
+  .field select{ width:100%; padding:9px 12px; border:1.5px solid var(--border); border-radius:999px; background:var(--surface2); color:var(--text); font:inherit; font-size:13px; }
   .field input:focus-visible{ border-color:var(--accent); }
   .btn{ border:none; border-radius:999px; padding:10px 22px; font-size:13px; font-weight:700; background:var(--accent); color:#fff; }
   .btn:hover{ background:#b2622d; }
@@ -337,6 +338,9 @@
   .toast{ position:fixed; bottom:calc(18px + var(--safe-b)); left:50%; transform:translateX(-50%);
     background:var(--sage-900); color:#fff; padding:9px 16px; border-radius:999px; font-size:12px; font-weight:600;
     z-index:200; opacity:0; pointer-events:none; transition:opacity .25s, transform .25s; }
+  .kugle-note{ position:fixed; top:calc(10px + var(--safe-t)); left:50%; transform:translateX(-50%); z-index:190; padding:9px 16px; border-radius:999px;
+    background:var(--sage-900); color:#fff; font-size:13px; font-weight:600; pointer-events:none; }
+  .kugle-note:empty{ display:none; }
   .toast.show{ opacity:1; transform:translateX(-50%) translateY(-6px); }
 </style>
 </head>
@@ -349,6 +353,7 @@
 <div class="wall-clock" id="wall-clock"></div>
 <div id="root"></div>
 <div class="toast" id="toast"></div>
+<div class="kugle-note" id="kugle-note" role="status"></div>
 
 <button class="pm-fab" id="pm-fab" onclick="onFabClick()" title="Pomodoro / Pomodoro+" style="display:none;">⚡</button>
 <div class="pomodoro-overlay" id="pomodoro-overlay" onclick="if(event.target===this) closePomodoroPopup()">
@@ -379,6 +384,16 @@
     <div class="field"><label>Supabase anon key</label><input type="text" id="set-key" placeholder="eyJ..."></div>
     <hr style="border:none;border-top:1px solid var(--border);width:100%;margin:2px 0;">
     <div class="field"><label>Spotify Client ID <span style="font-size:10px;color:var(--text-muted);">(fra developer.spotify.com — valgfrit)</span></label><input type="text" id="set-sp-client" placeholder="din client id"></div>
+    <div class="field"><label for="set-kugle">Læs Vegas svar fra Kuglen højt på denne skærm</label>
+      <select id="set-kugle" onchange="setKuglePlace(this.value)">
+        <option value="">Nej</option>
+        <option value="kontor">Ja, skærmen står på kontoret</option>
+        <option value="hjemme">Ja, skærmen står hjemme</option>
+      </select>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+        <button class="btn btn-secondary" type="button" style="flex-shrink:0" onclick="tryKugleVoice()">Prøv stemmen</button>
+        <span id="kugle-status" role="status" style="font-size:12px;color:var(--text-muted);"></span>
+      </div></div>
     <div data-nooty-login></div>
     <div class="modal-actions">
       <button class="btn btn-secondary" onclick="closeSettings()">Luk</button>
@@ -391,6 +406,7 @@
 <script src="js/nooty-login.js"></script>
 <script src="js/vega-klar.js"></script>
 <script src="js/realtime.js"></script>
+<script src="js/vega-stemme.js"></script>
 <script src="js/voice.js"></script>
 <script>
 // ══════════════════════════ DATA MODEL (delt med desktop/mobil-Nooty) ══════════════════════════
@@ -1444,6 +1460,8 @@ function openSettings(){
   document.getElementById('set-url').value = SUPABASE_URL;
   document.getElementById('set-key').value = SUPABASE_KEY;
   document.getElementById('set-sp-client').value = localStorage.getItem('sp_client_id') || '';
+  document.getElementById('set-kugle').value = kuglePlace;
+  kugleStatus();
   document.getElementById('ov-settings').style.display = 'flex';
 }
 function closeSettings(){ document.getElementById('ov-settings').style.display = 'none'; }
@@ -1532,8 +1550,73 @@ function startLive(){
     tables: ['projects','some_posts'],
     onChange: onLiveChange,
     onReconnect: fullReload,
+    broadcast: kugleMessages(),
   });
   setInterval(fullReload, ok ? SAFETY_RELOAD_MS : FALLBACK_POLL_MS);
+}
+
+// ══════════════════════════ KUGLEN: VEGAS SVAR LÆSES HØJT ══════════════════════════
+// Kuglen har ingen højttaler. Funktionen vega-kugle sender kun et id, og skærmen henter selv
+// svaret med sit login. Kun skærme på samme sted som Kuglen læser op.
+let kuglePlace = localStorage.getItem('vega_kugle_sted') || '';
+let kugleLast = '';
+// Linjen i indstillingerne viser, hvad der skete sidst, for ellers er en fejl bare stilhed
+let kugleLine = 'Ikke', kugleSaid = 'Intet svar fra Kuglen endnu.';
+function kugleStatus(text){
+  if(text) kugleSaid = `Kl. ${new Date().toLocaleTimeString('da-DK', { hour:'2-digit', minute:'2-digit' })}: ${text}`;
+  document.getElementById('kugle-status').textContent = `${kugleLine} forbundet. ${kugleSaid}`;
+}
+async function tryKugleVoice(){
+  VegaStemme.unlock();
+  kugleStatus('Henter lyden.');
+  try{ await VegaStemme.say('Hej Brian. Jeg er klar.'); kugleStatus('Stemmen virker på denne skærm.'); }
+  catch(e){ kugleStatus(e.message); }
+  kugleSoundNote();
+}
+function setKuglePlace(place){
+  kuglePlace = place;
+  localStorage.setItem('vega_kugle_sted', place);
+  if(place) VegaStemme.unlock(); else VegaStemme.stop();
+  setTimeout(kugleSoundNote, 300);
+}
+// Browseren tillader først lyd, når skærmen er rørt én gang efter en genindlæsning
+function kugleSoundNote(){ document.getElementById('kugle-note').textContent = kuglePlace && !VegaStemme.ready() ? 'Tryk på skærmen, så Vega kan tale' : ''; }
+document.addEventListener('pointerup', ()=>{
+  if(VegaStemme.playing()) VegaStemme.stop();
+  else if(kuglePlace){
+    if(!VegaStemme.ready() && !VegaStemme.pending()) VegaStemme.unlock();
+    setTimeout(kugleSoundNote, 300);
+  }
+}, true);
+if(kuglePlace){ VegaStemme.unlock(); setTimeout(kugleSoundNote, 1000); }
+
+function kugleMessages(){
+  let owner = '';
+  try{ owner = JSON.parse(atob(NootyLogin.token().split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub; }catch(e){ /* intet login */ }
+  return owner ? { topic:'vega-kugle-'+owner, event:'svar', on: kugleAnswer, onStatus: s=>{ kugleLine = s==='SUBSCRIBED' ? 'Er' : 'Ikke'; kugleStatus(); } } : null;
+}
+async function kugleAnswer({ id, place } = {}){
+  if(!/^kugle:[\w-]{8,64}$/.test(id) || id === kugleLast) return;
+  if(place !== kuglePlace) return kugleStatus(kuglePlace ? 'Kuglen var et andet sted.' : 'Der kom et svar, men skærmen må ikke læse op.');
+  kugleLast = id;
+  kugleStatus('Svaret kom. Henter lyden.');
+  try{
+    const r = await NootyLogin.fetch(`${SUPABASE_URL}/rest/v1/vega_captures?request_id=eq.${encodeURIComponent(id)}&select=reply,state,error`, { headers: sbHeaders() });
+    const c = r.ok && (await r.json())[0];
+    if(!c) throw new Error('Svaret kunne ikke hentes.');
+    if(!VegaStemme.ready()) VegaStemme.unlock();
+    await VegaStemme.say(kugleSpeech(c).replace(/\bmin\./g, 'minutter.'));
+    kugleStatus('Svaret blev læst op.');
+  }catch(e){ console.warn('Kuglen:', e.message); kugleStatus(e.message); toast('Vegas stemme: ' + e.message); }
+  kugleSoundNote();
+}
+function kugleSpeech(c){
+  const { reply, error } = c;
+  if(!reply) return ['behandles','klar'].includes(c.state) ? 'Der var flere punkter. Se dem i Vega.' : error || 'Beskeden er gemt i Vega.';
+  // Titler fra Nootys indbakke må ikke sendes videre, før de er planlagt
+  const all = state.projects, planned = t => t.type || all.find(p=>String(p.id)===String(t.parentId))?.type;
+  const title = all.some(t=>t.title===reply.title && !planned(t)) ? '' : reply.title;
+  return VegaStemme.phrase({ ...reply, title }) + (reply.options?.length ? ' Vælg i Vega.' : reply.intent === 'færdig' ? ' Luk den i Vega.' : '');
 }
 
 // ══════════════════════════ STEMMESTYRING (js/voice.js) ══════════════════════════

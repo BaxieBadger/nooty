@@ -12,12 +12,14 @@
 //     url, key,
 //     tables: ['projects', 'some_posts'],
 //     onChange(table, eventType, newRow, oldRow) {...},   // eventType: INSERT | UPDATE | DELETE
+//     broadcast: { topic, event, on(payload) {...}, onStatus(status) {...} }, // valgfrit: korte beskeder uden om tabellerne
 //     onReconnect() {...},                               // forbindelsen var nede → hent alt én gang
 //   });
 //   // ok === false → supabase-js kunne ikke indlæses; siden bør falde tilbage til polling.
 (function () {
   let client = null;
   let channel = null;
+  let messages = null;
 
   function start(opts) {
     if (!window.supabase || typeof window.supabase.createClient !== 'function') {
@@ -48,10 +50,17 @@
         console.warn('NootyRealtime:', status, err || '');
       }
     });
+    if (opts.broadcast) {
+      messages = client.channel(opts.broadcast.topic)
+        .on('broadcast', { event: opts.broadcast.event }, m => opts.broadcast.on(m.payload))
+        .subscribe((status, err) => opts.broadcast.onStatus?.(status, err));
+    }
     return true;
   }
 
   function stop() {
+    if (client && messages) client.removeChannel(messages);
+    messages = null;
     if (client && channel) client.removeChannel(channel);
     channel = null;
     client = null;
